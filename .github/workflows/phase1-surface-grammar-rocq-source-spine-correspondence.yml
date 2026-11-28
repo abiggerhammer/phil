@@ -8,6 +8,8 @@ on:
       - 'scripts/derive_phase1_surface_grammar.py'
       - 'scripts/derive_phase1_surface_determinacy_certificate.py'
       - 'proof/Phil/Surface/Grammar*.v'
+      - 'src/SurfaceGrammarPrimitiveGenericKindPilotKernel.hs'
+      - 'generated/SurfaceGrammarPrimitiveGenericKindPilotKernel.hs'
       - '.github/workflows/phase1-surface-grammar-rocq-source-spine-correspondence.yml'
   push:
     branches: [main]
@@ -17,6 +19,8 @@ on:
       - 'scripts/derive_phase1_surface_grammar.py'
       - 'scripts/derive_phase1_surface_determinacy_certificate.py'
       - 'proof/Phil/Surface/Grammar*.v'
+      - 'src/SurfaceGrammarPrimitiveGenericKindPilotKernel.hs'
+      - 'generated/SurfaceGrammarPrimitiveGenericKindPilotKernel.hs'
       - '.github/workflows/phase1-surface-grammar-rocq-source-spine-correspondence.yml'
 
 permissions:
@@ -867,6 +871,8 @@ jobs:
           test -f SurfaceGrammarAstTopLevelRepresentationKernel.hs
           test -s SurfaceGrammarAstRecordDataRecursiveGroupingKernel.hs
           test -s SurfaceGrammarPrimitiveGenericKindPilotKernel.hs
+          cmp SurfaceGrammarPrimitiveGenericKindPilotKernel.hs generated/SurfaceGrammarPrimitiveGenericKindPilotKernel.hs
+          cmp SurfaceGrammarPrimitiveGenericKindPilotKernel.hs src/SurfaceGrammarPrimitiveGenericKindPilotKernel.hs
           mkdir -p surface-grammar-ast-representation
           cp SurfaceGrammarAstRepresentationKernel.hs surface-grammar-ast-representation/
           cp SurfaceGrammarAstTopLevelRepresentationKernel.hs surface-grammar-ast-representation/
@@ -1296,6 +1302,8 @@ jobs:
             proof/Phil/Surface/GrammarAstRecordDataRecursiveGroupingObservationReplayPathClassifierCacheBatchIndexedComparisonDeletion.vo \
             SurfaceGrammarAstRecordDataRecursiveGroupingKernel.hs \
             SurfaceGrammarPrimitiveGenericKindPilotKernel.hs \
+            generated/SurfaceGrammarPrimitiveGenericKindPilotKernel.hs \
+            src/SurfaceGrammarPrimitiveGenericKindPilotKernel.hs \
             primitive-pilot-assumptions.txt \
             proof/Phil/Surface/GrammarAstPrimitiveGenericKindPilot.v \
             proof/Phil/Surface/GrammarAstPrimitiveGenericKindPilot.vo \

@@ -117,6 +117,7 @@ main = do
         assert "actual AST kind/shape mismatch" (actualKind ast == Just expected)
         assert "checker refused actual AST" (grammarV1PrimitivePilotCheck ts ast)
         assert "guard did not return original located AST" (grammarV1PrimitivePilotValidate ts ast == Right ast)
+        print (kind, ts, ast)
         pure (kind, ts, ast)) witnesses
       forM_ values $ \(kind, ts, _) ->
         forM_ values $ \(other, _, ast) -> unless (kind == other) (assertRefusal ts ast)
