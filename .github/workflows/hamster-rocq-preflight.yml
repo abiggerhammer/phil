@@ -23,3 +23,14 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/ci/rocq-refinement-preflight.py
+
+      - name: Return fresh pilot extraction for bootstrap scratch only
+        if: github.ref == 'refs/heads/hamster/rocq-preflight/primitive-generic-kind-pilot-bootstrap'
+        uses: actions/upload-artifact@v4
+        with:
+          name: primitive-kind-pilot-bootstrap-extraction
+          path: |
+            SurfaceGrammarPrimitiveGenericKindPilotKernel.hs
+            primitive-pilot-assumptions.txt
+            surface-grammar-ast-representation/identities.sha256
+          if-no-files-found: error
