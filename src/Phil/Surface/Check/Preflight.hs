@@ -178,6 +178,7 @@ patternBindings pattern' =
   case pattern' of
     BindPattern name -> Set.singleton name
     TuplePattern patterns -> Set.unions (map (patternBindings . locatedValue) patterns)
+    RecordPattern _ fields -> Set.fromList (map (locatedValue . snd) fields)
 
 statementTerminates :: Statement -> Bool
 statementTerminates statement =
