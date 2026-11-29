@@ -64,7 +64,7 @@ jobs:
 
   verify-review-r01-correspondence:
     needs: rocq-review-r01-target-identity
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: haskell-actions/setup@v2
@@ -79,6 +79,9 @@ jobs:
         run: cabal exec -- runghc -isrc -Wall -Werror test/Phase1ReviewR1LLVMNamesMain.hs
       - name: Replay ordinary runnable projection regression
         run: cabal exec -- runghc -isrc -Wall -Werror test/RunnableMain.hs
+      - name: Set up LLVM 18
+        shell: bash
+        run: bash scripts/ci/setup-llvm18.sh
       - name: Resolve LLVM 18 assembler
         shell: bash
         run: |
