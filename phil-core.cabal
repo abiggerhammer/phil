@@ -308,6 +308,7 @@ library
       Phil.Surface.GrammarV1.ReferenceKernelBridge
       Phil.Surface.GrammarV1.ReferenceToken
       SurfaceGrammarRecognizerKernel
+      SurfaceGrammarPrimitiveGenericKindPilotKernel
       Phil.Systems.IR
       Phil.Systems.Verify
       Phil.Systems.Phase0

@@ -78,6 +78,8 @@ MODULES = (
     "GrammarAstRecordDataRecursiveGroupingObservationReplayPathClassifierCacheBatchIndexedComparisonAppend",
     "GrammarAstRecordDataRecursiveGroupingObservationReplayPathClassifierCacheBatchIndexedComparisonReplacement",
     "GrammarAstRecordDataRecursiveGroupingObservationReplayPathClassifierCacheBatchIndexedComparisonDeletion",
+    "GrammarAstPrimitiveGenericKindPilot",
+    "GrammarAstPrimitiveGenericKindPilotExtraction",
 )
 
 
