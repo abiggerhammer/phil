@@ -267,6 +267,7 @@ library
       Phil.Surface.GrammarV1.SourceRecursiveProductElimination
       Phil.Surface.GrammarV1.SourceRecordFieldDisposition
       Phil.Surface.GrammarV1.RecordSourceIdentity
+      Phil.Surface.GrammarV1.CheckedRecordProjection
       Phil.Surface.GrammarV1.SourceIfJoinResource
       Phil.Surface.GrammarV1.SourceAffineIfJoinResource
       Phil.Surface.GrammarV1.SourceScopedBorrowJoin

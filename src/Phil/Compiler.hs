@@ -432,6 +432,7 @@ lowerScalarLet
 lowerScalarLet scalarType state patternValue expression =
   case locatedValue patternValue of
     TuplePattern _ -> fragment "scalar runnable `let` requires a single-name binding"
+    RecordPattern _ _ -> fragment "scalar runnable `let` does not support record patterns"
     BindPattern name -> do
       unless (Map.notMember name (scalarBindings state)) $
         fragment ("scalar binding is already defined: " <> name)
@@ -729,6 +730,7 @@ expectedScalarProjection scalarType = go Map.empty Map.empty
         LetStatement patternValue expression ->
           case locatedValue patternValue of
             TuplePattern _ -> unsupported "scalar source projection does not support tuple bindings"
+            RecordPattern _ _ -> unsupported "scalar source projection does not support record patterns"
             BindPattern name -> do
               when (Map.member name bindings) $
                 unsupported ("duplicate scalar source binding: " <> name)
