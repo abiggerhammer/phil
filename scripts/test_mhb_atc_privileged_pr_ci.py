@@ -8,6 +8,7 @@ No credential, live PR, release or App token is used by these tests.
 from __future__ import annotations
 
 import copy
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
@@ -22,10 +23,21 @@ from test_mhb_atc_staged_push_ci import StrictWorkflowLoader, parse_workflow_eve
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 
-RELEASES = {
-    "phase1-int011-darwin-distribution-release.yml",
-    "phase1-int011-github-release.yml",
-    "phase1-steve-github-release.yml",
+INT011_DARWIN = "phase1-int011-darwin-distribution-release.yml"
+INT011_GITHUB = "phase1-int011-github-release.yml"
+STEVE = "phase1-steve-github-release.yml"
+RELEASES = {INT011_DARWIN, INT011_GITHUB, STEVE}
+INT011_ORIGINAL = {
+    INT011_DARWIN: "a9936e8b6271a2ded09fa3ea37cb5167abc865e435b7c749a8d1d1743eb08424",
+    INT011_GITHUB: "cbba3b397dce60edc36b2df5dfdf3f70cbbd6d16906ed3a7501aea2d7d568be3",
+}
+INT011_NAMESPACES = {
+    INT011_DARWIN: "int011-darwin-hold-validation",
+    INT011_GITHUB: "int011-github-hold-validation",
+}
+LEGACY_CONCURRENCY = {
+    "group": "${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}",
+    "cancel-in-progress": "true",
 }
 INT007 = {
     "phase1-int007-runtime-build-discovery.yml",
@@ -87,6 +99,44 @@ def check_reconcile(path, doc, events, jobs):
     return True
 
 
+def check_int011_hold(name, doc, events):
+    """Check the exact HOLD overlay, then recover the pinned YAML semantics."""
+    deny(set(events) == {"pull_request", "push"}, f"{name}: extra or missing events")
+    group = INT011_NAMESPACES[name] + (
+        "-${{ github.event_name == 'pull_request' && "
+        "format('pr-{0}', github.event.pull_request.number) || "
+        "format('run-{0}-{1}', github.run_id, github.run_attempt) }}"
+    )
+    deny(doc.get("concurrency") == {
+        "group": group, "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+    }, f"{name}: validation concurrency changed")
+    original = copy.deepcopy(doc)
+    original["concurrency"] = LEGACY_CONCURRENCY
+    jobs = original.get("jobs")
+    expected = set(SIGNING_JOBS)
+    if name == INT011_GITHUB:
+        expected |= {"linux-package", "release-bundle", "publish"}
+    deny(isinstance(jobs, dict) and set(jobs) == expected and
+         all(isinstance(j, dict) for j in jobs.values()), f"{name}: job inventory changed")
+    for job in SIGNING_JOBS:
+        value = jobs[job].get("if")
+        deny(normalize_expr(value) == "false && " + TRUSTED_SIGNING_IF,
+             f"{name}: {job} missing exact HOLD and retained trust predicate")
+        jobs[job]["if"] = value.removeprefix("false && ")
+    if name == INT011_GITHUB:
+        original["on"]["workflow_dispatch"] = ""
+        deny(jobs["release-bundle"].pop("if", None) == "${{ false }}",
+             f"{name}: bundle missing own HOLD")
+        deny(jobs["publish"].get("if") == "false && " + PUBLISH_IF,
+             f"{name}: publisher missing exact HOLD and retained trust predicate")
+        jobs["publish"]["if"] = PUBLISH_IF
+    # The digest pins every other parsed field (including multiline shell bodies),
+    # not just the presence of keywords or an allowlist of potentially new jobs.
+    raw = json.dumps(original, sort_keys=True, separators=(",", ":")).encode()
+    deny(sha256(raw).hexdigest() == INT011_ORIGINAL[name],
+         f"{name}: non-HOLD workflow semantics changed")
+
+
 def check_pr_privileges(path: Path) -> None:
     try:
         doc = yaml.load(path.read_text(encoding="utf-8"), Loader=StrictWorkflowLoader)
@@ -94,6 +144,8 @@ def check_pr_privileges(path: Path) -> None:
         raise ValueError(f"{path.name}: malformed workflow YAML") from exc
     deny(isinstance(doc, dict), f"{path.name}: missing workflow mapping")
     events = parse_workflow_events(path.read_text(encoding="utf-8"))
+    if path.name in INT011_ORIGINAL:
+        check_int011_hold(path.name, doc, events)
     if "pull_request" not in events:
         return
     jobs = doc.get("jobs")
@@ -112,9 +164,10 @@ def check_pr_privileges(path: Path) -> None:
         deny(isinstance(job, dict), f"{path.name}: malformed job {jobname}")
         writes = write_scopes(job.get("permissions"))
         is_publish = path.name in RELEASES and jobname == "publish"
+        hold_prefix = "false && " if path.name in INT011_ORIGINAL else ""
         if is_publish:
             deny(writes == {"contents"} and
-                 normalize_expr(job.get("if")) == PUBLISH_IF,
+                 normalize_expr(job.get("if")) == hold_prefix + PUBLISH_IF,
                  f"{path.name}: publishing must require push on trusted main")
         else:
             deny(not writes,
@@ -124,7 +177,7 @@ def check_pr_privileges(path: Path) -> None:
         is_signer = path.name in RELEASES and jobname in SIGNING_JOBS
         if is_signer:
             deny(env == "macos-release" and
-                 normalize_expr(job.get("if")) == TRUSTED_SIGNING_IF,
+                 normalize_expr(job.get("if")) == hold_prefix + TRUSTED_SIGNING_IF,
                  f"{path.name}: signer must be skipped on all PR events")
         else:
             deny(not env,
@@ -146,6 +199,7 @@ def check_pr_privileges(path: Path) -> None:
 def audit_pr_workflow_inventory(root: Path) -> int:
     paths = sorted(root.glob("*.yml")) + sorted(root.glob("*.yaml"))
     deny(len(paths) >= 500, "workflow inventory is incomplete")
+    deny(set(INT011_ORIGINAL) <= {path.name for path in paths}, "missing INT-011 validation workflow")
     for path in paths:
         check_pr_privileges(path)
     return len(paths)
@@ -167,27 +221,141 @@ class PrivilegedPrIsolationTests(unittest.TestCase):
                     (WORKFLOWS / name).read_text()))
 
     def test_release_signing_requires_trusted_main_event(self):
-        for name in sorted(RELEASES):
-            with self.subTest(workflow=name):
-                doc = yaml.load((WORKFLOWS / name).read_text(), Loader=StrictWorkflowLoader)
-                self.assertEqual(doc["permissions"], {"contents": "read"})
-                self.assertIn("pull_request", parse_workflow_events(
-                    (WORKFLOWS / name).read_text()))
-                jobs = doc["jobs"]
-                for signed in SIGNING_JOBS:
-                    self.assertEqual(jobs[signed]["environment"], "macos-release")
-                    self.assertEqual(normalize_expr(jobs[signed]["if"]),
-                                     TRUSTED_SIGNING_IF)
-                self.assertEqual(jobs["darwin-poll-assess"]["needs"],
-                                 ["darwin-build-submit"])
-                if name != "phase1-int011-darwin-distribution-release.yml":
-                    self.assertEqual(normalize_expr(jobs["publish"]["if"]),
-                                     PUBLISH_IF)
-                    self.assertEqual(jobs["publish"]["permissions"],
-                                     {"contents": "write"})
-                    # Linux packaging remains runnable with read-only PR code.
-                    self.assertNotIn("if", jobs["linux-package"])
-                    self.assertNotIn("environment", jobs["linux-package"])
+        # INT-011 has its own exact overlay check in the inventory audit.
+        source = (WORKFLOWS / STEVE).read_text(encoding="utf-8")
+        doc = yaml.load(source, Loader=StrictWorkflowLoader)
+        self.assertEqual(doc["permissions"], {"contents": "read"})
+        self.assertIn("pull_request", parse_workflow_events(source))
+        jobs = doc["jobs"]
+        for signed in SIGNING_JOBS:
+            self.assertEqual(jobs[signed]["environment"], "macos-release")
+            self.assertEqual(normalize_expr(jobs[signed]["if"]), TRUSTED_SIGNING_IF)
+        self.assertEqual(jobs["darwin-poll-assess"]["needs"], ["darwin-build-submit"])
+        self.assertEqual(normalize_expr(jobs["publish"]["if"]), PUBLISH_IF)
+        self.assertEqual(jobs["publish"]["permissions"], {"contents": "write"})
+        # Linux packaging remains runnable with read-only PR code.
+        self.assertNotIn("if", jobs["linux-package"])
+        self.assertNotIn("environment", jobs["linux-package"])
+
+    def test_int011_ordinary_validation_admission(self):
+        docs = {}
+        for name in sorted(INT011_ORIGINAL):
+            path = WORKFLOWS / name
+            source = path.read_text(encoding="utf-8")
+            doc = yaml.load(source, Loader=StrictWorkflowLoader)
+            events = parse_workflow_events(source)
+            check_int011_hold(name, doc, events)
+            docs[name] = (doc, events)
+            self.assertIn(f".github/workflows/{name}", events["pull_request"]["paths"])
+            self.assertIn(f".github/workflows/{name}", events["push"]["paths"])
+            self.assertEqual(events["push"]["branches"], ["main"])
+        for event, ref, actor, expected in (
+            ("pull_request", "refs/pull/42/merge", "contributor", (1, 6)),
+            ("push", "refs/heads/main", "abiggerhammer", (1, 6)),
+            ("workflow_dispatch", "refs/heads/main", "abiggerhammer", (0, 0)),
+            ("workflow_dispatch", "refs/heads/main", "contributor", (0, 0)),
+            ("workflow_dispatch", "refs/heads/topic", "abiggerhammer", (0, 0)),
+            ("push", "refs/heads/topic", "abiggerhammer", (0, 0)),
+            ("push", "refs/tags/phil-v0.1.0-phase1", "abiggerhammer", (0, 0)),
+            ("workflow_call", "refs/heads/main", "abiggerhammer", (0, 0)),
+            ("pull_request_target", "refs/heads/main", "contributor", (0, 0)),
+            ("workflow_run", "refs/heads/main", "abiggerhammer", (0, 0)),
+        ):
+            with self.subTest(event=event, ref=ref, actor=actor):
+                eligible = held = 0
+                for doc, events in docs.values():
+                    if event not in events or (event == "push" and ref != "refs/heads/main"):
+                        continue
+                    for job in doc["jobs"].values():
+                        guard = job.get("if")
+                        if guard is None:
+                            eligible += 1
+                        else:
+                            self.assertTrue(guard == "${{ false }}" or guard.startswith("false && "))
+                            held += 1
+                self.assertEqual((eligible, held), expected)
+        full = docs[INT011_GITHUB][0]
+        linux = full["jobs"]["linux-package"]
+        self.assertEqual(full["permissions"], {"contents": "read"})
+        self.assertFalse({"if", "needs", "environment", "permissions", "continue-on-error"} & linux.keys())
+        self.assertNotIn("secrets", json.dumps(linux))
+        for step in linux["steps"]:
+            self.assertNotIn("continue-on-error", step)
+        commands = "\n".join(step.get("run", "") for step in linux["steps"])
+        for required in ("set -euo pipefail", "build-phil-phase1-package.sh", "sha256sum -c", "tar -xzf", "./smoke-test.sh"):
+            self.assertIn(required, commands)
+
+    def test_int011_hold_and_preserved_safeguard_mutations(self):
+        with tempfile.TemporaryDirectory() as td:
+            for name in sorted(INT011_ORIGINAL):
+                original = (WORKFLOWS / name).read_text(encoding="utf-8")
+                path = Path(td) / name
+                path.write_text(original, encoding="utf-8")
+                check_pr_privileges(path)
+                doc = yaml.load(original, Loader=StrictWorkflowLoader)
+                # A fixture round-trip must pass before changing any one control.
+                path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+                check_pr_privileges(path)
+                mutations = []
+                for job, spec in doc["jobs"].items():
+                    if "if" in spec:
+                        for guard in (None, "${{ always() }}", "${{ inputs.release }}"):
+                            changed = copy.deepcopy(doc)
+                            if guard is None:
+                                changed["jobs"][job].pop("if")
+                            else:
+                                changed["jobs"][job]["if"] = guard
+                            mutations.append((f"{job}: {guard}", changed))
+                for event, config in (
+                    ("workflow_dispatch", {"inputs": {"release": {"type": "boolean"}}}),
+                    ("workflow_call", {}), ("workflow_run", {}),
+                    ("pull_request_target", {}), ("repository_dispatch", {}),
+                ):
+                    changed = copy.deepcopy(doc)
+                    changed["on"][event] = config
+                    mutations.append((event, changed))
+                changed = copy.deepcopy(doc)
+                changed["on"]["push"]["tags"] = ["*"]
+                mutations.append(("tag trigger", changed))
+                changed = copy.deepcopy(doc)
+                changed["concurrency"] = LEGACY_CONCURRENCY
+                mutations.append(("legacy concurrency", changed))
+                changed = copy.deepcopy(doc)
+                alternate = copy.deepcopy(changed["jobs"]["darwin-build-submit"])
+                alternate["if"] = TRUSTED_SIGNING_IF
+                changed["jobs"]["alternate-signer"] = alternate
+                mutations.append(("alternate privileged job", changed))
+                changed = copy.deepcopy(doc)
+                poll = changed["jobs"]["darwin-poll-assess"]
+                step = next(s for s in poll["steps"] if s.get("uses", "").startswith("actions/download-artifact@"))
+                step["with"]["run-id"] = "123"
+                mutations.append(("cross-run submission", changed))
+                if name == INT011_GITHUB:
+                    for field, value in (("env", {"KEY": "${{ secrets.APPLE_TEAM_ID }}"}),
+                                         ("environment", "macos-release"),
+                                         ("permissions", {"contents": "write"}),
+                                         ("continue-on-error", "true")):
+                        changed = copy.deepcopy(doc)
+                        changed["jobs"]["linux-package"][field] = value
+                        mutations.append((f"Linux {field}", changed))
+                    changed = copy.deepcopy(doc)
+                    steps = changed["jobs"]["linux-package"]["steps"]
+                    self.assertEqual(sum("./smoke-test.sh" in s.get("run", "") for s in steps), 1)
+                    steps[:] = [s for s in steps if "./smoke-test.sh" not in s.get("run", "")]
+                    mutations.append(("drop Linux consumer smoke", changed))
+                    for label, fragment in (("immutable target", 'if [[ "$tag_sha" != "$GITHUB_SHA" ]]; then'),
+                                            ("immutable asset set", 'test "$actual" = "$expected"'),
+                                            ("canonical preserved bytes", '--verify-existing-dir')):
+                        changed = copy.deepcopy(doc)
+                        step = next(s for s in changed["jobs"]["publish"]["steps"] if fragment in s.get("run", ""))
+                        step["run"] = step["run"].replace(fragment, ":", 1)
+                        mutations.append((label, changed))
+                self.assertEqual(len(mutations), 15 if name == INT011_DARWIN else 29)
+                for label, changed in mutations:
+                    with self.subTest(workflow=name, mutation=label):
+                        path.write_text(yaml.safe_dump(changed, sort_keys=False), encoding="utf-8")
+                        with self.assertRaises(ValueError):
+                            check_pr_privileges(path)
 
     def test_g2_audit_is_run_on_all_future_workflow_edits(self):
         ci = (WORKFLOWS / "mhb-atc-tests.yml").read_text()
@@ -213,6 +381,14 @@ class PrivilegedPrIsolationTests(unittest.TestCase):
                 audit_pr_workflow_inventory(copied)
             source.write_text(original)
 
+            # Steve retains its separate publish-only trusted-main rule.
+            old = "    if: " + PUBLISH_IF
+            self.assertIn(old, original)
+            source.write_text(original.replace(old, "    if: github.event_name == 'pull_request'", 1))
+            with self.assertRaisesRegex(ValueError, "publishing must require push on trusted main"):
+                audit_pr_workflow_inventory(copied)
+            source.write_text(original)
+
             int007 = copied / "phase1-int007-runtime-build-discovery.yml"
             original_int = int007.read_text()
             int007.write_text(original_int.replace(
@@ -235,8 +411,8 @@ class PrivilegedPrIsolationTests(unittest.TestCase):
             published = copied / "phase1-int011-github-release.yml"
             original_pub = published.read_text()
             published.write_text(original_pub.replace(
-                "    if: github.event_name == 'push' && github.ref == 'refs/heads/main'",
-                "    if: github.event_name == 'pull_request'"))
+                "    if: false && github.event_name == 'push' && github.ref == 'refs/heads/main'",
+                "    if: github.event_name == 'pull_request'", 1))
             with self.assertRaises(ValueError):
                 audit_pr_workflow_inventory(copied)
             published.write_text(original_pub)
