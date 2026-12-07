@@ -4,6 +4,9 @@ module Phil.Compiler
   ( RunnableCompileError (..)
   , SourceProjectionError (..)
   , ClosedUIntError (..)
+  , ClosedUIntRefusal (..)
+  , ClosedUIntOperator (..)
+  , UIntExtent (..)
   , RunnableResult (..)
   , RunnableProgram (..)
   , CompilerTarget (..)
@@ -29,6 +32,7 @@ import qualified Data.Text.Encoding as TextEncoding
 import Numeric (showHex)
 import Phil.Assurance
 import qualified Phil.Core.Checker as Core
+import qualified Phil.Core.SortCheck as Core
 import qualified Phil.Core.UIntArithmetic as UInt
 import Phil.Core.Scalar
   ( ScalarLiteral (..)
@@ -112,9 +116,22 @@ data ClosedUIntError
   | ClosedUIntOccurrence Text SourceSpan
   | ClosedUIntDuplicate Text
   | ClosedUIntUnbound Text Text
-  | ClosedUIntLiteral Text Text
-  | ClosedUIntOperation Text Text Text Integer Integer Integer Text
+  | ClosedUIntLiteral Text UIntExtent Text ClosedUIntRefusal
+  | ClosedUIntOperation Text UIntExtent UIntExtent ClosedUIntOperator Integer Integer Integer ClosedUIntRefusal
   | ClosedUIntIncomplete Text
+  deriving (Eq, Show)
+
+-- Structured finite-boundary refusals; diagnostic detail is not the tag
+-- and cannot substitute for first-occurrence or ordered-operand evidence.
+data ClosedUIntRefusal
+  = ClosedUIntLiteralOutOfRange Int Integer
+  | ClosedUIntLiteralMalformed
+  | ClosedUIntResultOutOfRange Int Integer
+  | ClosedUIntAuthorityRefusal Text
+  | ClosedUIntProofRequired
+  deriving (Eq, Show)
+
+data ClosedUIntOperator = ClosedUIntAdd | ClosedUIntSubtract | ClosedUIntMultiply
   deriving (Eq, Show)
 
 data SourceProjectionError
@@ -262,12 +279,10 @@ verifyRunnableSourceProjection sourceName source systemsArtifact = do
       mapLeft RunnableScalarDataflowError (verifyScalarDataflow systemsArtifact)
       mapLeft RunnableSourceProjectionError (verifySourceProjection result component systemsArtifact)
     ClosedUIntRoute -> do
-      plan <- admitClosedUInt sourceName source
+      plan <- inspectClosedUInt sourceName source
       let sourceDigest = digestText source
       expectation <- reconstructClosedUInt sourceDigest plan
-      let (expected, context) = assembleRunnableSystems ClosedUIntRoute sourceDigest expectation
-      unless (expected == systemsArtifact) $
-        Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+      context <- checkClosedUIntArtifact sourceDigest expectation systemsArtifact
       mapLeft RunnableSystemsVerificationError (verifySystemsArtifact context systemsArtifact)
       mapLeft RunnableScalarDataflowError (verifyScalarDataflow systemsArtifact)
 
@@ -466,6 +481,7 @@ assembleRunnableSystems route sourceDigest body =
 -- Original token extents include trailing trivia. An interval claims actual
 -- lexer tokens, not text trimmed or resynthesized from the structural AST.
 data UIntExtent = UIntExtent Int Int Int Int Int Int
+  deriving (Eq, Show)
 
 extentText :: UIntExtent -> Text
 extentText (UIntExtent i j ts te bs be) = Text.intercalate "," (map shown [i,j,ts,te,bs,be])
@@ -700,6 +716,116 @@ uintStatements input first final statements = case statements of
     Right (UIntLet extent binder (locatedValue name) rhs : bindings, returnExtent, result)
   _ -> uintShape "expected lets followed by exactly one final return"
 
+-- Verification admission is a forward token-cursor walk of the independently
+-- parsed source. It does not reuse the producer's admitted plan, interval
+-- adjacency decisions, declaration row, or operator selection.
+inspectClosedUInt :: Text -> Text -> Either RunnableCompileError UIntPlan
+inspectClosedUInt file source = do
+  tokens <- mapLeft (RunnableClosedUIntError . ClosedUIntLexical . shown) $
+    G.lexGrammarV1SourceTokens file source
+  input <- uintTokenIndex file source tokens
+  tree <- mapLeft (RunnableClosedUIntError . ClosedUIntParse . shown) $
+    G.parseGrammarV1StructuralSource file source
+  case tree of
+    G.GrammarV1SourceFile Nothing []
+      [Located _ (G.GrammarV1TopLevelDecl []
+        (Located componentSpan (G.GrammarV1ComponentDeclaration decl)))] ->
+          component input (length tokens) componentSpan decl
+    _ -> uintShape "expected one bare component declaration"
+  where
+    component input tokenCount componentSpan decl = do
+      let within = validateExtent input
+          token = uintToken input
+          body = G.grammarV1ComponentBody decl
+      unless (null (G.grammarV1ComponentGenericParams decl)
+        && null (G.grammarV1ComponentRequirements decl)) $
+        uintShape "component shape"
+      token 0 (G.GrammarKeyword "component")
+      let identifier = G.grammarV1ComponentName decl
+      unless (locatedValue identifier == "main") $ uintShape "expected main"
+      name <- within "component name" 1 2 (locatedSpan identifier)
+      token 1 (G.GrammarIdentifier "main")
+      (cursor, inputForm) <- case G.grammarV1ComponentTermParams decl of
+        Nothing -> Right (2,"absent")
+        Just [] -> do
+          token 2 (G.GrammarSymbol "(")
+          token 3 (G.GrammarSymbol ")")
+          Right (4,"empty")
+        _ -> uintShape "expected zero inputs"
+      token cursor (G.GrammarKeyword "provides")
+      sourceType <- case G.grammarV1ComponentProvides decl of
+        Just ty | locatedValue ty == G.GrammarV1UnsignedType "U32" -> Right ty
+        _ -> uintShape "expected U32"
+      let open = cursor + 2
+      retainedType <- within "provided type" (cursor + 1) open (locatedSpan sourceType)
+      token (cursor + 1) (G.GrammarUIntType "U32")
+      token open (G.GrammarSymbol "{")
+      (statements, returnSite, result, close) <- inspectStatements input (open + 1)
+        (G.grammarV1BlockStatements (locatedValue body))
+      token close (G.GrammarSymbol "}")
+      unless (close + 1 == tokenCount) $ uintShape "unclaimed source tokens"
+      retainedBody <- within "body" open (close + 1) (locatedSpan body)
+      whole <- within "component" 0 (close + 1) componentSpan
+      Right (UIntPlan ("D",[extentText whole,extentText name,extentText retainedType,
+        extentText retainedBody,inputForm]) statements returnSite result)
+    validateExtent input category first next span' = do
+      extent <- uintExtent input category span'
+      requireUIntOccurrence category span'
+        (extentStart extent == first && extentEnd extent == next)
+      Right extent
+    inspectStatements input cursor statements = case statements of
+      Located span' (G.GrammarV1ReturnStatement expression) : [] -> do
+        uintToken input cursor (G.GrammarKeyword "return")
+        (value, delimiter) <- inspectExpr input (cursor + 1) expression
+        uintToken input delimiter (G.GrammarSymbol ";")
+        site <- validateExtent input "return" cursor (delimiter + 1) span'
+        Right ([], site, value, delimiter + 1)
+      Located span' (G.GrammarV1LetStatement pat expr) : more -> do
+        uintToken input cursor (G.GrammarKeyword "let")
+        ident <- case locatedValue pat of
+          G.GrammarV1IdentifierPattern bindingName -> Right bindingName
+          _ -> uintShape "expected one binding identifier"
+        let name = locatedValue ident
+        uintToken input (cursor + 1) (G.GrammarIdentifier name)
+        binder <- validateExtent input "binding" (cursor + 1) (cursor + 2) (locatedSpan ident)
+        _ <- validateExtent input "binding pattern" (cursor + 1) (cursor + 2) (locatedSpan pat)
+        uintToken input (cursor + 2) (G.GrammarSymbol "=")
+        (rhs, delimiter) <- inspectExpr input (cursor + 3) expr
+        uintToken input delimiter (G.GrammarSymbol ";")
+        site <- validateExtent input "let" cursor (delimiter + 1) span'
+        (later, finalSite, result, close) <- inspectStatements input (delimiter + 1) more
+        Right (UIntLet site binder name rhs : later, finalSite, result, close)
+      _ -> uintShape "expected exactly one final return"
+    inspectExpr input cursor ast = do
+      (node, next) <- case locatedValue ast of
+        G.GrammarV1IntegerExpression digits
+          | not (Text.null digits) && Text.all (\c -> c >= '0' && c <= '9') digits -> do
+              uintToken input cursor (G.GrammarDecimalInteger digits)
+              Right (UIntNumber digits, cursor + 1)
+        G.GrammarV1NameExpression (G.GrammarV1StaticReference (G.GrammarV1QualifiedName [name]) []) [] -> do
+          uintToken input cursor (G.GrammarIdentifier name)
+          Right (UIntName name, cursor + 1)
+        G.GrammarV1ParenthesizedExpression inner -> do
+          uintToken input cursor (G.GrammarSymbol "(")
+          (child, close) <- inspectExpr input (cursor + 1) inner
+          uintToken input close (G.GrammarSymbol ")")
+          Right (UIntGroup child, close + 1)
+        G.GrammarV1BinaryExpression left op right -> do
+          (l, opIndex) <- inspectExpr input cursor left
+          (symbol, identity) <- case locatedValue op of
+            G.GrammarV1Add -> Right ("+", (UInt.UIntAdd,"add"))
+            G.GrammarV1Subtract -> Right ("-", (UInt.UIntSubtract,"sub"))
+            G.GrammarV1Multiply -> Right ("*", (UInt.UIntMultiply,"mul"))
+            _ -> uintShape "operation is not plain U32"
+          uintToken input opIndex (G.GrammarSymbol symbol)
+          operatorSpan <- validateExtent input "arithmetic operator" opIndex (opIndex + 1) (locatedSpan op)
+          (r, end) <- inspectExpr input (opIndex + 1) right
+          Right (UIntBin (fst identity) (snd identity) operatorSpan l r,end)
+        _ -> uintShape "expression outside closed U32"
+      span' <- validateExtent input "expression" cursor next (locatedSpan ast)
+      Right (UIntExpr span' node,next)
+
+
 data UIntBinding = UIntBinding
   { uintBinderIdentity :: Text
   , uintBinderRhs :: Text
@@ -713,29 +839,56 @@ data UIntResult = UIntResult
   , uintExpressionRows :: [UIntRow]
   }
 
-uintLiteral :: Text -> Text -> Either RunnableCompileError Integer
-uintLiteral identity digits = do
-  literal <- mapLeft (RunnableClosedUIntError . ClosedUIntLiteral identity . shown) $
+uintLiteral :: Text -> UIntExtent -> Text -> Either RunnableCompileError Integer
+uintLiteral identity occurrence digits = do
+  literal <- mapLeft (RunnableClosedUIntError . ClosedUIntLiteral identity occurrence digits . literalRefusal) $
     G.grammarV1ContextualUIntLiteral (G.GrammarV1UnsignedType "U32") (G.GrammarV1IntegerExpression digits)
   case literal of
     ScalarUIntLiteral 32 value -> Right value
-    _ -> uintError (ClosedUIntLiteral identity "unexpected scalar authority width")
+    _ -> uintError (ClosedUIntLiteral identity occurrence digits
+      (ClosedUIntAuthorityRefusal "unexpected scalar authority width"))
+  where
+    literalRefusal (G.GrammarV1RuntimeUIntLiteralOutOfRange width value) =
+      ClosedUIntLiteralOutOfRange width value
+    literalRefusal (G.GrammarV1RuntimeIntegerLiteralMalformed _) = ClosedUIntLiteralMalformed
+    literalRefusal err = ClosedUIntAuthorityRefusal (shown err)
 
-uintOperation :: Digest -> Text -> UIntExtent -> Text -> UInt.UIntArithmeticOperator
-  -> Integer -> Integer -> Either RunnableCompileError (Integer, [Text])
-uintOperation digest identity opSpan opName operator left right = do
+publicUIntOperator :: UInt.UIntArithmeticOperator -> ClosedUIntOperator
+publicUIntOperator operator = case operator of
+  UInt.UIntAdd -> ClosedUIntAdd
+  UInt.UIntSubtract -> ClosedUIntSubtract
+  UInt.UIntMultiply -> ClosedUIntMultiply
+
+checkUIntMath :: Text -> UIntExtent -> UIntExtent -> UInt.UIntArithmeticOperator
+  -> Integer -> Integer -> UInt.PlainUIntArithmeticSite -> Either RunnableCompileError Integer
+checkUIntMath identity extent opSpan operator left right site = do
   let value = UInt.applyUIntArithmeticOperator operator left right
-      siteId = "n1a:" <> unDigest digest <> ":" <> identity
+      failure = RunnableClosedUIntError . ClosedUIntOperation identity extent opSpan
+        (publicUIntOperator operator) left right value
+      refuse err = case err of
+        UInt.UIntArithmeticSortError (Core.InvalidUIntLiteral width invalid)
+          | invalid == value -> ClosedUIntResultOutOfRange width invalid
+        UInt.UIntArithmeticKnownResultOutOfRange _ width _ _ invalid ->
+          ClosedUIntResultOutOfRange width invalid
+        _ -> ClosedUIntAuthorityRefusal (shown err)
+  decision <- mapLeft (failure . refuse) $
+    UInt.checkPlainUIntArithmetic Core.emptyCheckState operator 32
+      (RefUInt 32 left) (RefUInt 32 right) (RefUInt 32 value) site
+  case decision of
+    UInt.PlainUIntArithmeticEstablished (ScalarUIntLiteral 32 checked)
+      | checked == value -> Right value
+    UInt.PlainUIntArithmeticRequiresProof _ -> Left (failure ClosedUIntProofRequired)
+    _ -> Left (failure (ClosedUIntAuthorityRefusal "plain arithmetic was not established"))
+
+uintOperation :: Digest -> Text -> UIntExtent -> UIntExtent -> UInt.UIntArithmeticOperator
+  -> Integer -> Integer -> Either RunnableCompileError (Integer, [Text])
+uintOperation digest identity extent opSpan operator left right = do
+  let siteId = "n1a:" <> unDigest digest <> ":" <> identity
       origin = "component.main/" <> identity <> "/" <> extentText opSpan
       scope = "n1a:" <> unDigest digest <> ":component.main"
       point = "before-scalar-projection:" <> identity
       site = UInt.PlainUIntArithmeticSite (ObligationId siteId) origin scope point
-      failure = RunnableClosedUIntError . ClosedUIntOperation identity (extentText opSpan) opName left right value
-  decision <- mapLeft (failure . shown) $
-    UInt.checkPlainUIntArithmetic Core.emptyCheckState operator 32
-      (RefUInt 32 left) (RefUInt 32 right) (RefUInt 32 value) site
-  unless (decision == UInt.PlainUIntArithmeticEstablished (ScalarUIntLiteral 32 value)) $
-    Left (failure "plain arithmetic was not established")
+  value <- checkUIntMath identity extent opSpan operator left right site
   Right (value,[siteId,origin,scope,point,"established"])
 
 uintBinderId :: Int -> UIntExtent -> Text
@@ -798,7 +951,7 @@ lowerUIntExpression
 lowerUIntExpression digest env identity (UIntExpr extent node) =
   case node of
     UIntNumber digits -> do
-      value <- uintLiteral identity digits
+      value <- uintLiteral identity extent digits
       Right (UIntResult value Nothing [("I",prefix ++ [digits,"32",shown value])])
     UIntName name -> case Map.lookup name env of
       Nothing -> uintError (ClosedUIntUnbound identity name)
@@ -819,7 +972,7 @@ lowerUIntExpression digest env identity (UIntExpr extent node) =
       r <- lowerUIntExpression digest env ri right
       let a = uintResultValue l
           b = uintResultValue r
-      (value, site) <- uintOperation digest identity opSpan name operator a b
+      (value, site) <- uintOperation digest identity extent opSpan operator a b
       let event = ("B",prefix ++ [extentText opSpan,name,li,ri,"32",shown a,shown b,shown value] ++ site)
       Right (UIntResult value Nothing (uintExpressionRows l ++ uintExpressionRows r ++ [event]))
   where
@@ -910,7 +1063,7 @@ reconstructClosedUInt digest (UIntPlan declaration lets lastStatement terminal) 
         Right (returnId, definitions ++ laterDefs, events ++ [("L",fields)] ++ laterRows)
     expectedExpr env identity (UIntExpr location node) = case node of
       UIntNumber digits -> do
-        value <- uintLiteral identity digits
+        value <- uintLiteral identity location digits
         Right (value,Nothing,[row "I" [digits,"32",shown value]])
       UIntName name -> case lookup name env of
         Nothing -> uintError (ClosedUIntUnbound identity name)
@@ -927,19 +1080,98 @@ reconstructClosedUInt digest (UIntPlan declaration lets lastStatement terminal) 
             ri = identity <> "R"
         (left,_,leftEvents) <- expectedExpr env li l
         (right,_,rightEvents) <- expectedExpr env ri r
-        (value, provenance) <- uintOperation digest identity spelling tag operator left right
-        let fields = [extentText spelling,tag,li,ri,"32",shown left,shown right,shown value]
-        Right (value,Nothing,leftEvents ++ rightEvents ++ [row "B" (fields ++ provenance)])
+        let sourceKey = "n1a:" <> unDigest digest
+            obligation = sourceKey <> ":" <> identity
+            whereFrom = Text.intercalate "/" ["component.main",identity,extentText spelling]
+            ownerScope = sourceKey <> ":component.main"
+            requiredAt = Text.append "before-scalar-projection:" identity
+            exactSite = UInt.PlainUIntArithmeticSite
+              { UInt.plainUIntArithmeticObligationId = ObligationId obligation
+              , UInt.plainUIntArithmeticOrigin = whereFrom
+              , UInt.plainUIntArithmeticScope = ownerScope
+              , UInt.plainUIntArithmeticRequiredPoint = requiredAt
+              }
+        value <- checkUIntMath identity location spelling operator left right exactSite
+        let fields = [extentText spelling,tag,li,ri,"32",shown left,shown right,
+                      shown value,obligation,whereFrom,ownerScope,requiredAt,"established"]
+        Right (value,Nothing,leftEvents ++ rightEvents ++ [row "B" fields])
       where
         row tag fields = (tag, identity : extentText location : fields)
     reconstructBody (root, definitions, rows) =
-      let entries = [ (identity, uintDefinition identity value) | (identity,value) <- definitions ]
-      in LoweredBody
-        { loweredValues = Map.fromList [(identity,value) | (identity,(value,_)) <- entries]
-        , loweredOperations = [op | (_,(_,op)) <- entries]
+      LoweredBody
+        { loweredValues = Map.fromList
+            [(identity, SystemsValue identity (TypedScalar (ScalarUInt 32)) Nothing)
+            | (identity,_) <- definitions]
+        , loweredOperations = [OpScalarLiteral identity (ScalarUIntLiteral 32 value)
+                              | (identity,value) <- definitions]
         , loweredTerminator = TermReturnScalar root
-        , loweredTraceRelation = uintEncodeRows (uintHeader digest : declaration : rows)
+        , loweredTraceRelation = uintEncodeRows (expectedHeader : declaration : rows)
         }
+
+
+    expectedHeader = ("H", [unDigest digest,
+      "933fa282487eeae6ba224d68a8d49b9691c4e1dd",
+      "1be5b290e2f6148e580def101b947b7a4ca4dd92",
+      "70aabbf9ea95271b1ed6852dfe5ace049bbda959",
+      "1b5d1a200bb3edfee04ee047a43191a2ff2c6751",
+      "800b3fa7b15bf0ee85b005520a95076093ec11fe","U32","closed-u32-v1"])
+
+checkClosedUIntArtifact
+  :: Digest -> LoweredBody -> SystemsArtifact -> Either RunnableCompileError SystemsVerificationContext
+checkClosedUIntArtifact source expected actual = do
+  let entry = BlockId "block.entry"
+      block = SystemsBlock entry (loweredOperations expected) (loweredTerminator expected)
+      fn = SystemsFunction
+        { systemsFunctionName = "main", systemsFunctionEntry = entry
+        , systemsFunctionValues = loweredValues expected
+        , systemsFunctionBlocks = Map.singleton entry block
+        }
+      program = SystemsProgram "runnable-main" CertifiedRelease (Map.singleton "main" fn)
+      contract = StageContract
+        { stageContractId = "surface-to-systems/runnable-main/closed-u32-arithmetic/v1"
+        , stageSourceArtifactDigest = source
+        , stageTargetArtifactDigest = systemsProgramDigest program
+        , stageFacts = []
+        , stageInvariants = Map.empty
+        , stageRequiredEdges = []
+        , stageDerivedObligations = []
+        , stageAssumptions = []
+        , stageTraceRelation = loweredTraceRelation expected
+        , stageResourceFailureRelation = ["no resources; no failure edges"]
+        }
+      loweringCommitment = deriveLoweringLedgerRoot Map.empty
+      lowering = LoweringLedger {loweringLedgerDecisions = Map.empty, loweringLedgerRoot = loweringCommitment}
+      expectedArtifact = SystemsArtifact program contract lowering
+  unless (actual == expectedArtifact) $
+    Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+  let implementation = systemsArtifactDigest expectedArtifact
+      ledger = emptyLedger
+      coreDigest = digestText "phil-core/runnable-main/closed-u32-arithmetic/v1"
+      target = "systems-ir/runnable-main/closed-u32-arithmetic/v1"
+      profile = "systems/certified-release/runnable-main/closed-u32-arithmetic/v1"
+      validity = Map.singleton "fragment" "runnable-main/closed-u32-arithmetic/v1"
+      unsigned = emptyManifest
+        { manifestArchitectureDigest = source, manifestPhilCoreDigest = coreDigest
+        , manifestImplementationDigest = implementation, manifestTarget = target
+        , manifestCompilationProfile = profile, manifestLoweringLedgerRoot = loweringCommitment
+        , manifestValidityContext = validity
+        }
+      manifest = unsigned {manifestId = deriveManifestId ledger unsigned}
+      context = emptyVerificationContext
+        { verificationArchitectureDigest = source, verificationPhilCoreDigest = coreDigest
+        , verificationImplementationDigest = implementation, verificationTarget = target
+        , verificationCompilationProfile = profile, verificationExpectedObligations = Set.empty
+        , verificationLoweringLedgerRoot = loweringCommitment, verificationValidityContext = validity
+        }
+  Right SystemsVerificationContext
+    { systemsAssuranceLedger = ledger
+    , systemsAssuranceManifest = manifest
+    , systemsAssuranceVerificationContext = context
+    , systemsExpectedSourceArtifactDigest = source
+    , systemsExpectedRuntimeKinds = Map.empty
+    , systemsExpectedSourceFacts = Set.empty
+    , systemsFactsRequiringTransfer = Set.empty
+    }
 
 
 lowerUnitBody :: Located Block -> Either RunnableCompileError LoweredBody
