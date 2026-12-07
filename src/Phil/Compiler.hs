@@ -908,8 +908,9 @@ uintHeader digest = ("H",
   , "U32", "closed-u32-v1"
   ])
 
-uintCompleted :: Either RunnableCompileError UIntRow
-uintCompleted = do
+-- Share the Core completion check, not the evidence any caller serializes.
+requireUIntCompletion :: Either RunnableCompileError ()
+requireUIntCompletion = do
   checked <- mapLeft (RunnableClosedUIntError . ClosedUIntIncomplete . shown) $
     Core.completeComponent Core.emptyCheckState
   unless (Map.null (Core.residualObligations checked)
@@ -917,7 +918,6 @@ uintCompleted = do
     && Map.null (Core.logicalTypingContext checked)
     && checked == Core.emptyCheckState) $
     uintError (ClosedUIntIncomplete "nonempty residual state")
-  Right ("Z",["0","0","complete","0","0"])
 
 uintEncodeRows :: [UIntRow] -> [Text]
 uintEncodeRows = zipWith encode ([0..] :: [Int])
@@ -997,7 +997,8 @@ lowerClosedUInt digest (UIntPlan declaration bindings statement result) = do
         Just binding -> (uintBinderRoot binding,"reference",final)
         Nothing -> (uintReturnId,"define",emit uintReturnId value final)
       row = ("R",[shown index,extentText statement,identity,mode,unValueId returnId,"32",shown value])
-  done <- uintCompleted
+  requireUIntCompletion
+  let done = ("Z",["0","0","complete","0","0"])
   Right LoweredBody
     { loweredValues = uintLowerValues state
     , loweredOperations = reverse (uintLowerOpsReversed state)
@@ -1046,8 +1047,11 @@ reconstructClosedUInt digest (UIntPlan declaration lets lastStatement terminal) 
               Nothing -> ("define",uintReturnId,[(uintReturnId,value)])
               Just binding -> ("reference",uintBinderRoot binding,[])
         let row = ("R",[shown index,extentText lastStatement,identity,mode,unValueId root,"32",shown value])
-        done <- uintCompleted
-        Right (root,definitions,events ++ [row,done])
+        requireUIntCompletion
+        -- Independently pin every canonical completion field. The producer's
+        -- row is not an input to the verification expectation.
+        let expectedCompletion = ("Z",["0","0","complete","0","0"])
+        Right (root,definitions,events ++ [row,expectedCompletion])
       UIntLet location spelling name expression : rest -> do
         when (any ((== name) . fst) env) $ uintError (ClosedUIntDuplicate name)
         let identity = uintExprId index

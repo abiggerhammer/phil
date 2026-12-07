@@ -81,6 +81,7 @@ main = do
     , test "closed U32 uses the same Systems source projection across ordinary targets" closedTargetProjection
     , test "closed U32 refusal evidence pins first failure with precise typed coordinates" closedTypedRefusals
     , test "closed U32 exact operator-free R02 inventories and lexical identities" closedExactOperatorFree
+    , test "closed U32 verifier requires all five exact completion claims" closedCompletionDivergence
     , test "closed U32 rejects invented, substituted and replayed projection evidence" closedAdversarialEvidence
     , test "closed U32 Unicode binder and trailing trivia retain byte coordinates" closedUTF8Binder
     , test "legacy scalar lexical adjacency still uses v3" closedLegacyAdjacency
@@ -749,16 +750,24 @@ closedTypedRefusals =
 closedExactOperatorFree :: Bool
 closedExactOperatorFree = all check fixtures
   where
-    check (body,definitions,returnId,events) =
+    check (body,sourceHash,sourceEnd,tokenCount,definitions,returnId,events) =
       let source = arithSource body
       in case compileRunnable "arithmetic.phil" source of
         Left _ -> False
         Right runnable ->
           let artifact = runnableSystemsArtifact runnable
+              contract = systemsArtifactStageContract artifact
               expectedOps = [OpScalarLiteral (ValueId name) (ScalarUIntLiteral 32 value)
                             | (name,value) <- definitions]
-              actualEvents = drop 2 (stageTraceRelation (systemsArtifactStageContract artifact))
-          in actualEvents == zipWith testRow [2..] (events ++ [("Z",["0","0","complete","0","0"])])
+              declaration = ("D",[whole "0" "0","1,2,10,15,10,15","3,4,24,28,24,28",
+                                   whole "4" "28","absent"])
+              whole first start =
+                Text.intercalate "," [first,tokenCount,start,sourceEnd,start,sourceEnd]
+              expectedRows = zipWith testRow [1..]
+                (declaration : events ++ [("Z",["0","0","complete","0","0"])])
+          in runnableSourceDigest runnable == Digest sourceHash
+            && stageSourceArtifactDigest contract == Digest sourceHash
+            && drop 1 (stageTraceRelation contract) == expectedRows
             && verifyRunnableSourceProjection "arithmetic.phil" source artifact == Right ()
             && case mainFunction artifact of
               Nothing -> False
@@ -773,31 +782,63 @@ closedExactOperatorFree = all check fixtures
     direct = "synthetic.return.value.0"
     x = "source.value.x"
     xEvents =
-      [ ("I", ["s0:r","8,9,36,38,36,38","42","32","42"])
-      , ("L", ["0","5,10,30,40,30,40","b0:6","6,7,34,35,34,35","x","s0:r","define",x,"","32","42"])
+      [ ("I", ["s0:r","8,9,38,40,38,40","42","32","42"])
+      , ("L", ["0","5,10,30,42,30,42","b0:6","6,7,34,36,34,36","x","s0:r","define",x,"","32","42"])
       ]
+    -- Exact frozen R02 ASCII bytes, including spaces and the final LF.
+    -- Digests and half-open Text/UTF-8 offsets are fixture constants.
     fixtures =
-      [ ("return 42;",[(direct,42)],direct,
+      [ ("return 42;","2b0e7506f56e8b80be333e1024b7d69e6601a3447e74aa05797d3dec6ba00f5a",
+          "43","9",[(direct,42)],direct,
           [ ("I", ["s0:r","6,7,37,39,37,39","42","32","42"])
           , ("R", ["0","5,8,30,41,30,41","s0:r","define",direct,"32","42"])
           ])
-      , ("let x=42; return x;",[(x,42)],x,xEvents ++
-          [ ("N", ["s1:r","11,12,47,48,47,48","x","b0:6","s0:r",x,"32","42"])
-          , ("R", ["1","10,13,40,50,40,50","s1:r","reference",x,"32","42"])
+      , ("let x = 42; return x;","d1ed8de2eaaf49ad925bdf2357c729ce41af513b1f8efa47d8130da7618cb652",
+          "54","14",[(x,42)],x,xEvents ++
+          [ ("N", ["s1:r","11,12,49,50,49,50","x","b0:6","s0:r",x,"32","42"])
+          , ("R", ["1","10,13,42,52,42,52","s1:r","reference",x,"32","42"])
           ])
-      , ("let x=42; let y=(x); return y;",[(x,42)],x,xEvents ++
-          [ ("N", ["s1:rG","14,15,47,48,47,48","x","b0:6","s0:r",x,"32","42"])
-          , ("G", ["s1:r","13,16,46,49,46,49","s1:rG","32","42"])
-          , ("L", ["1","10,17,40,51,40,51","b1:11","11,12,44,45,44,45","y","s1:r","alias",x,"b0:6","32","42"])
-          , ("N", ["s2:r","18,19,58,59,58,59","y","b1:11","s1:r",x,"32","42"])
-          , ("R", ["2","17,20,51,61,51,61","s2:r","reference",x,"32","42"])
+      , ("let x = 42; let y = (x); return y;",
+          "98b4bacbf9e8380f362f4c5116555bfa356babce90b66a56d2b2e4cb850ea3f0",
+          "67","21",[(x,42)],x,xEvents ++
+          [ ("N", ["s1:rG","14,15,51,52,51,52","x","b0:6","s0:r",x,"32","42"])
+          , ("G", ["s1:r","13,16,50,53,50,53","s1:rG","32","42"])
+          , ("L", ["1","10,17,42,55,42,55","b1:11","11,12,46,48,46,48","y","s1:r","alias",x,"b0:6","32","42"])
+          , ("N", ["s2:r","18,19,62,63,62,63","y","b1:11","s1:r",x,"32","42"])
+          , ("R", ["2","17,20,55,65,55,65","s2:r","reference",x,"32","42"])
           ])
-      , ("return (42);",[(direct,42)],direct,
+      , ("return (42);","bf10b48b85f9112220af4cd2bd6835e3c6915294d42494516baa28531ef3237a",
+          "45","11",[(direct,42)],direct,
           [ ("I", ["s0:rG","7,8,38,40,38,40","42","32","42"])
           , ("G", ["s0:r","6,9,37,41,37,41","s0:rG","32","42"])
           , ("R", ["0","5,10,30,43,30,43","s0:r","define",direct,"32","42"])
           ])
       ]
+
+-- Simulate divergence of the producer's completion serializer without
+-- changing the Core result, source digest, program or stage identity.
+closedCompletionDivergence :: Bool
+closedCompletionDivergence =
+  case compileRunnable "arithmetic.phil" source of
+    Left _ -> False
+    Right runnable ->
+      let exact = runnableSystemsArtifact runnable
+          contract = systemsArtifactStageContract exact
+          (prefix,suffix) = splitAt 4 (stageTraceRelation contract)
+          refuse fields =
+            let changed = rebindStage (\s -> s {stageTraceRelation = prefix ++ [testRow 4 ("Z",fields)]}) exact
+            in changed /= exact && verifyRunnableSourceProjection "arithmetic.phil" source changed ==
+               Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+      in length prefix == 4 && suffix == [testRow 4 ("Z",["0","0","complete","0","0"])]
+        && verifyRunnableSourceProjection "arithmetic.phil" source exact == Right ()
+        && all refuse
+          [ ["1","0","complete","0","0"], ["0","1","complete","0","0"]
+          , ["0","0","incomplete","0","0"], ["0","0","complete","1","0"]
+          , ["0","0","complete","0","1"], ["0","0","complete","0"]
+          , ["0","0","complete","0","0","0"]
+          ]
+  where
+    source = arithSource "return 42;"
 
 closedAdversarialEvidence :: Bool
 closedAdversarialEvidence = binary && alias && inventory
