@@ -628,8 +628,7 @@ closedUTF8Trace = case compileRunnable "arithmetic.phil" source of
       && verifyRunnableSourceProjection "arithmetic.phil" (Text.replace "é" "e" source) artifact
            == Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
   where
-    source = arithSource "// é
-return 42;"
+    source = arithSource "// é\nreturn 42;"
 
 closedTargetProjection :: Bool
 closedTargetProjection =
