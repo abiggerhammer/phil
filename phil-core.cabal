@@ -222,6 +222,7 @@ library
       Phil.Core.GenericRequirementCategoryKernelBridge
       Phil.Core.GenericStaticKindKernelBridge
       Phil.Core.SIntArithmetic
+      Phil.Core.UIntArithmetic
       Phil.Core.UnicodeChar
       Phil.Core.UnicodeString
       Phil.Surface.GrammarV1.ArchitectureSurface
@@ -248,6 +249,7 @@ library
       Phil.Surface.GrammarV1.IntrinsicValidatedType
       Phil.Surface.GrammarV1.Lexer
       Phil.Surface.GrammarV1.Parser
+      Phil.Surface.GrammarV1.RuntimeScalar
       Phil.Surface.GrammarV1.ProgramSurface
       Phil.Surface.GrammarV1.BinderScope
       Phil.Surface.GrammarV1.ParameterBodyScope
