@@ -10,6 +10,7 @@ on:
   push:
     # Phase 2 staged refs carry unreviewed worker code; never execute push CI.
     branches-ignore:
+      - 'hamster/rocq-preflight/primitive-generic-kind-pilot-2064-actual-base'
       - 'hamster/staged/**'
       # Disposable W3 publisher canary/seed refs are not admission.
       - 'hamster/admitted/w3-*'
