@@ -2,10 +2,13 @@
 
 module Main (main) where
 
+import Data.Char (ord)
 import Data.Foldable (toList)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
+import Numeric (showHex)
+import Phil.Assurance (Digest (..))
 import Phil.Compiler
 import Phil.Core.Scalar
   ( ScalarLiteral (ScalarUIntLiteral)
@@ -18,15 +21,17 @@ import Phil.LLVM
 import Phil.Systems
   ( BlockId (..)
   , ScalarDataflowError (..)
+  , StageContract (..)
   , SystemsArtifact (..)
   , SystemsBlock (..)
   , SystemsFunction (..)
   , SystemsOp (..)
   , SystemsProgram (..)
   , SystemsTerminator (..)
-  , SystemsValue (systemsValueRole)
+  , SystemsValue (..)
   , SystemsValueRole (TypedScalar)
   , ValueId (..)
+  , systemsProgramDigest
   , verifyScalarDataflow
   )
 import System.Exit (exitFailure)
@@ -64,6 +69,22 @@ main = do
     , test "scalar runnable fragment rejects unsupported expression statements" scalarExpressionStatementRejects
     , test "Unit runnable fragment rejects extra statements" extraUnitStatementRejects
     , test "runnable fragment requires one component" multipleComponentsReject
+    , test "closed U32 arithmetic positive range and grouping fixtures" arithPositiveCorpus
+    , test "closed U32 arithmetic rejects range, syntax and erased argument fixtures" arithNegativeCorpus
+    , test "semicolon alone selects the closed U32 route without admitting canonical Unit" operatorFreeDispatch
+    , test "closed U32 rejects unsupported headers and multiple components" closedHeaderRefusals
+    , test "same-result legacy and arithmetic artifacts cannot cross the source route gate" closedSwapRefusals
+    , test "closed U32 N02 independently expected trace tag sequence and projection" exactClosedTraceAndProjection
+    , test "closed U32 projection refuses exact-route artifact mutations" closedProjectionRefusals
+    , test "closed U32 alias projection preserves exact lexical root and unused definitions" closedAliasProjection
+    , test "closed U32 traces distinguish Text offsets from UTF-8 byte offsets" closedUTF8Trace
+    , test "closed U32 uses the same Systems source projection across ordinary targets" closedTargetProjection
+    , test "closed U32 refusal evidence pins first failure with precise typed coordinates" closedTypedRefusals
+    , test "closed U32 exact operator-free R02 inventories and lexical identities" closedExactOperatorFree
+    , test "closed U32 verifier requires all five exact completion claims" closedCompletionDivergence
+    , test "closed U32 rejects invented, substituted and replayed projection evidence" closedAdversarialEvidence
+    , test "closed U32 Unicode binder and trailing trivia retain byte coordinates" closedUTF8Binder
+    , test "legacy scalar lexical adjacency still uses v3" closedLegacyAdjacency
     ]
   if and results then pure () else exitFailure
 
@@ -406,6 +427,510 @@ multipleComponentsReject = fragmentRejects $ unitSource <> Text.unlines
   , "    return unit"
   , "}"
   ]
+
+closedStageId :: Text
+closedStageId = "surface-to-systems/runnable-main/closed-u32-arithmetic/v1"
+
+legacyStageId :: Text
+legacyStageId = "surface-to-systems/runnable-main/v3"
+
+arithSource :: Text -> Text
+arithSource body = "component main provides U32 { " <> body <> " }\n"
+
+arithResult :: Integer -> RunnableProgram -> Bool
+arithResult expected runnable = case mainFunction (runnableSystemsArtifact runnable) of
+  Nothing -> False
+  Just function -> case Map.lookup (systemsFunctionEntry function) (systemsFunctionBlocks function) of
+    Just block -> case systemsBlockTerminator block of
+      TermReturnScalar value ->
+        OpScalarLiteral value (ScalarUIntLiteral 32 expected) `elem` systemsBlockOps block
+      _ -> False
+    Nothing -> False
+
+bothEntriesAdmit :: Text -> Integer -> Text -> Bool
+bothEntriesAdmit stage expected source =
+  case compileRunnable "arithmetic.phil" source of
+    Left _ -> False
+    Right runnable ->
+      let artifact = runnableSystemsArtifact runnable
+      in stageContractId (systemsArtifactStageContract artifact) == stage
+        && runnableResult runnable == RunnableScalar (ScalarUInt 32)
+        && arithResult expected runnable
+        && verifyRunnableSourceProjection "arithmetic.phil" source artifact == Right ()
+
+arithPositiveCorpus :: Bool
+arithPositiveCorpus = all (\(expression,value) ->
+  bothEntriesAdmit closedStageId value (arithSource ("return " <> expression <> ";"))) cases
+  where
+    cases =
+      [ ("0+0",0), ("10+20",30), ("255+1",256), ("2147483647+1",2147483648)
+      , ("4294967294+1",4294967295), ("0-0",0), ("20-7",13)
+      , ("4294967295-4294967295",0), ("0*4294967295",0)
+      , ("65535*65537",4294967295), ("4294967295*1",4294967295)
+      , ("2+3*4",14), ("(2+3)*4",20), ("20-7-3",10), ("20-(7-3)",16)
+      , ("2*(3+(4*5))",46)
+      ]
+
+arithRejects :: Text -> SystemsArtifact -> Bool
+arithRejects source artifact =
+  isClosedRefusal (compileRunnable "arithmetic.phil" source)
+    && isClosedRefusal (verifyRunnableSourceProjection "arithmetic.phil" source artifact)
+  where
+    isClosedRefusal (Left RunnableClosedUIntError {}) = True
+    isClosedRefusal _ = False
+
+arithNegativeCorpus :: Bool
+arithNegativeCorpus =
+  case compileRunnable "arithmetic.phil" (arithSource "return 42;") of
+    Left _ -> False
+    Right runnable -> all (\body -> arithRejects (arithSource body) (runnableSystemsArtifact runnable))
+      [ "return 4294967295+1;", "return 4294967295+4294967295;"
+      , "return 0-1;", "return 7-8;", "return 0+4294967296;", "return 10-(-1);"
+      , "return 65536*65536;", "return 4294967295*2;", "return 4294967296*0;"
+      , "return (4294967295+1)-1;", "return (0-1)*0;", "return 65536*65536-1;"
+      , "return 4294967296;", "return x;", "let x=4294967296; return 42;"
+      , "let x=42; let x=42; return x;", "return 42; return 42;"
+      , "let x=42; return x", "let x=42 return x;", "return 40 + 2"
+      , "let x=42; return x();", "let x=42; return x[];", "let x=42; return x[]();"
+      , "let x=1; return x () + 1;", "let x=1; return x // comment\n [] + 1;"
+      , "let x=1; return x[ ] ( ) + 1;"
+      , "let x=1; return x.member + 1;", "let x=1; return x(2) + 1;"
+      , "return 40/2;", "return 40%2;", "return 40<<2;", "return 40>>2;"
+      , "return 40 + # 2;", "let dead=4294967295+1; return 0;"
+      , "let dead=0-1; return 0;", "let dead=65536*65536*0; return 0;"
+      , "return (1,2);"
+      ]
+
+operatorFreeDispatch :: Bool
+operatorFreeDispatch =
+  all (bothEntriesAdmit closedStageId 42 . arithSource)
+    [ "return 42;", "let x=42; return x;", "let x=42; let y=(x); return y;"
+    , "return (42);", "return 42; // ; + - * / % << >>\n"
+    ]
+    && all (bothEntriesAdmit legacyStageId 42 . arithSource)
+      [ "return 42", "let x = 42 return x", "let x = 42 let y = (x) return y"
+      , "return (42)", "return 42 // ; + - * / % << >>\n"
+      ]
+    && all (bothEntriesAdmit closedStageId 2 . arithSource)
+      [ "let x=1; return x+1;", "let x=1; return (x)+1;"
+      , "let x=1; return x // + hidden\n + 1;"
+      ]
+
+closedHeaderRefusals :: Bool
+closedHeaderRefusals =
+  case compileRunnable "arithmetic.phil" (arithSource "return 42;") of
+    Left _ -> False
+    Right runnable -> all (\source -> arithRejects source (runnableSystemsArtifact runnable))
+      [ "component main provides Unit { return unit; }"
+      , "component main provides U16 { return 42; }"
+      , "component helper provides U32 { return 42; }"
+      , "component main(x: U32) provides U32 { return x; }"
+      , "component main provides U32 { return 42; } component other provides U32 { return 42; }"
+      ]
+
+rebindStage :: (StageContract -> StageContract) -> SystemsArtifact -> SystemsArtifact
+rebindStage change artifact =
+  artifact {systemsArtifactStageContract = change (systemsArtifactStageContract artifact)}
+
+closedSwapRefusals :: Bool
+closedSwapRefusals = all check
+  [ ("return 42;","return 42")
+  , ("let x = 42; let y = (x); return y;","let x = 42 let y = (x) return y")
+  ]
+  where
+    check (cBody,vBody) =
+      let c = arithSource cBody
+          v = arithSource vBody
+          file = "arithmetic.phil"
+      in case (compileRunnable file c,compileRunnable file v) of
+        (Right cc,Right vv) ->
+          let cArt = runnableSystemsArtifact cc
+              vArt = runnableSystemsArtifact vv
+              digest = runnableSourceDigest
+              stageError source expected actual supplied =
+                verifyRunnableSourceProjection file source supplied ==
+                  Left (RunnableSourceProjectionError (SourceProjectionStageMismatch expected actual))
+              counterfeit = rebindStage (\s -> s {stageContractId = closedStageId,
+                stageSourceArtifactDigest = digest cc}) vArt
+          in verifyRunnableSourceProjection file c cArt == Right ()
+            && verifyRunnableSourceProjection file v vArt == Right ()
+            && stageError c closedStageId legacyStageId vArt
+            && stageError v legacyStageId closedStageId cArt
+            && stageError c closedStageId legacyStageId
+                 (rebindStage (\s -> s {stageSourceArtifactDigest = digest cc}) vArt)
+            && stageError v legacyStageId closedStageId
+                 (rebindStage (\s -> s {stageSourceArtifactDigest = digest vv}) cArt)
+            && stageError c closedStageId "unknown"
+                 (rebindStage (\s -> s {stageContractId = "unknown"}) cArt)
+            && verifyRunnableSourceProjection file c counterfeit ==
+                 Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+        _ -> False
+
+exactClosedTraceAndProjection :: Bool
+exactClosedTraceAndProjection =
+  case compileRunnable "arithmetic.phil" source of
+    Left _ -> False
+    Right runnable ->
+      let artifact = runnableSystemsArtifact runnable
+          stage = systemsArtifactStageContract artifact
+          trace = stageTraceRelation stage
+          sourcePinMatches = runnableSourceDigest runnable ==
+            Digest "e12b5823b9e5d5eeff3a2d0ac03d2ed23fc3bd62937f4460bb78afc17b93acc7"
+          expected = ValueId "synthetic.return.value.0"
+      in sourcePinMatches && trace == n02ExpectedRows
+        && case mainFunction artifact of
+          Just fn -> Map.keys (systemsFunctionValues fn) == [expected]
+            && case Map.lookup (systemsFunctionEntry fn) (systemsFunctionBlocks fn) of
+              Just block -> systemsBlockOps block == [OpScalarLiteral expected (ScalarUIntLiteral 32 20)]
+                && systemsBlockTerminator block == TermReturnScalar expected
+              Nothing -> False
+          Nothing -> False
+  where
+    source = arithSource "return (2 + 3) * 4;"
+
+-- Exact expected rows transcribed from the independently specified ASCII
+-- witness. Deliberately never derive an expectation from the compiler output.
+n02ExpectedRows :: [Text]
+n02ExpectedRows = zipWith testRow [0..]
+  [ ("H",[digest,"933fa282487eeae6ba224d68a8d49b9691c4e1dd",
+      "1be5b290e2f6148e580def101b947b7a4ca4dd92","70aabbf9ea95271b1ed6852dfe5ace049bbda959",
+      "1b5d1a200bb3edfee04ee047a43191a2ff2c6751","800b3fa7b15bf0ee85b005520a95076093ec11fe",
+      "U32","closed-u32-v1"])
+  , ("D",["0,15,0,52,0,52","1,2,10,15,10,15","3,4,24,28,24,28","4,15,28,52,28,52","absent"])
+  , ("I",["s0:rLGL","7,8,38,40,38,40","2","32","2"])
+  , ("I",["s0:rLGR","9,10,42,43,42,43","3","32","3"])
+  , ("B",["s0:rLG","7,10,38,43,38,43","8,9,40,42,40,42","add","s0:rLGL","s0:rLGR","32","2","3","5"]
+      ++ site "s0:rLG" "8,9,40,42,40,42")
+  , ("G",["s0:rL","6,11,37,45,37,45","s0:rLG","32","5"])
+  , ("I",["s0:rR","12,13,47,48,47,48","4","32","4"])
+  , ("B",["s0:r","6,13,37,48,37,48","11,12,45,47,45,47","mul","s0:rL","s0:rR","32","5","4","20"]
+      ++ site "s0:r" "11,12,45,47,45,47")
+  , ("R",["0","5,14,30,50,30,50","s0:r","define","synthetic.return.value.0","32","20"])
+  , ("Z",["0","0","complete","0","0"])
+  ]
+  where
+    digest = "e12b5823b9e5d5eeff3a2d0ac03d2ed23fc3bd62937f4460bb78afc17b93acc7"
+    site expr spanText =
+      ["n1a:" <> digest <> ":" <> expr,"component.main/" <> expr <> "/" <> spanText
+      ,"n1a:" <> digest <> ":component.main","before-scalar-projection:" <> expr,"established"]
+
+testRow :: Int -> (Text,[Text]) -> Text
+testRow index (tag, fields) =
+  Text.intercalate ":" ("n1a1" : Text.pack (show index) : tag : map testField fields)
+
+-- Compute the expected octets independently. This helper is in the public
+-- test component, with no dependency on the Compiler's private trace encoder.
+testField :: Text -> Text
+testField = Text.concatMap (Text.concat . map hexByte . utf8 . ord)
+  where
+    hexByte octet =
+      let h = showHex octet ""
+      in Text.pack (if octet < 16 then '0' : h else h)
+    utf8 n
+      | n < 128 = [n]
+      | n < 2048 = [192 + n `div` 64, continuation n]
+      | n < 65536 = [224 + n `div` 4096, continuation (n `div` 64), continuation n]
+      | otherwise = [240 + n `div` 262144, continuation (n `div` 4096),
+                     continuation (n `div` 64), continuation n]
+    continuation n = 128 + n `mod` 64
+
+closedUTF8Trace :: Bool
+closedUTF8Trace = case compileRunnable "arithmetic.phil" source of
+  Left _ -> False
+  Right runnable ->
+    let artifact = runnableSystemsArtifact runnable
+        resultRow = testRow 2 ("I",["s0:r","6,7,42,44,43,45","42","32","42"])
+    in resultRow `elem` stageTraceRelation (systemsArtifactStageContract artifact)
+      && verifyRunnableSourceProjection "arithmetic.phil" source artifact == Right ()
+      && verifyRunnableSourceProjection "arithmetic.phil" (Text.replace "é" "e" source) artifact
+           == Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+  where
+    source = arithSource "// é\nreturn 42;"
+
+closedTargetProjection :: Bool
+closedTargetProjection =
+  case (compileRunnableForTarget CompilerTargetX86_64UnknownLinuxGNU "arithmetic.phil" source,
+        compileRunnableForTarget CompilerTargetAArch64AppleDarwin "arithmetic.phil" source) of
+    (Right linux,Right darwin) -> runnableSystemsArtifact linux == runnableSystemsArtifact darwin
+      && llvmTargetTriple (llvmArtifactModule (runnableLLVMArtifact linux)) == "x86_64-unknown-linux-gnu"
+      && llvmTargetTriple (llvmArtifactModule (runnableLLVMArtifact darwin)) == "aarch64-apple-darwin"
+    _ -> False
+  where
+    source = arithSource "return 65535*65537;"
+
+closedProjectionRefusals :: Bool
+closedProjectionRefusals =
+  case compileRunnable "arithmetic.phil" source of
+    Left _ -> False
+    Right runnable ->
+      let artifact = runnableSystemsArtifact runnable
+          stage = systemsArtifactStageContract artifact
+          changedTarget art = rebindStage (\s -> s {
+            stageTargetArtifactDigest = systemsProgramDigest (systemsArtifactProgram art)}) art
+          useOtherValue = changedTarget (adjustEntryBlock (\b -> b {
+            systemsBlockTerminator = TermReturnScalar (ValueId "source.value.b")}) artifact)
+          reorderedOps = changedTarget
+            (adjustEntryBlock (\b -> b {systemsBlockOps = reverse (systemsBlockOps b)}) artifact)
+          reorderedRows = rebindStage (\s -> s {stageTraceRelation = reverse (stageTraceRelation stage)}) artifact
+          missingTrace = rebindStage (\s -> s {stageTraceRelation = drop 1 (stageTraceRelation stage)}) artifact
+          expected = Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+      in all (\bad -> verifyRunnableSourceProjection "arithmetic.phil" source bad == expected)
+        [useOtherValue,reorderedOps,reorderedRows,missingTrace]
+        && verifyRunnableSourceProjection "arithmetic.phil" (source <> "\n") artifact == expected
+  where
+    source = arithSource "let a=7; let b=7; let dead=1+1; return a;"
+
+closedAliasProjection :: Bool
+closedAliasProjection =
+  case compileRunnable "arithmetic.phil" source of
+    Left _ -> False
+    Right runnable ->
+      let artifact = runnableSystemsArtifact runnable
+          a = ValueId "source.value.a"
+          b = ValueId "source.value.b"
+          dead = ValueId "source.value.dead"
+          trace = stageTraceRelation (systemsArtifactStageContract artifact)
+      in all (`elem` trace) exactEdges && case mainFunction artifact of
+        Just fn -> Map.keys (systemsFunctionValues fn) == [a,b,dead]
+          && case Map.lookup (systemsFunctionEntry fn) (systemsFunctionBlocks fn) of
+            Just block -> systemsBlockOps block ==
+              [OpScalarLiteral a (ScalarUIntLiteral 32 7), OpScalarLiteral b (ScalarUIntLiteral 32 7),
+               OpScalarLiteral dead (ScalarUIntLiteral 32 4)]
+                && systemsBlockTerminator block == TermReturnScalar a
+                && verifyRunnableSourceProjection "arithmetic.phil" source artifact == Right ()
+            Nothing -> False
+        Nothing -> False
+  where
+    source = arithSource "let a=7; let b=7; let c=(a); let d=c; let dead=2+2; return (d);"
+    exactEdges =
+      [ testRow 6 ("N",["s2:rG","19,20,55,56,55,56","a","b0:6","s0:r","source.value.a","32","7"])
+      , testRow 8 ("L",["2","15,22,48,59,48,59","b2:16","16,17,52,53,52,53",
+          "c","s2:r","alias","source.value.a","b0:6","32","7"])
+      , testRow 9 ("N",["s3:r","25,26,65,66,65,66","c","b2:16","s2:r","source.value.a","32","7"])
+      , testRow 10 ("L",["3","22,27,59,68,59,68","b3:23","23,24,63,64,63,64",
+          "d","s3:r","alias","source.value.a","b2:16","32","7"])
+      , testRow 15 ("N",["s5:rG","36,37,90,91,90,91","d","b3:23","s3:r","source.value.a","32","7"])
+      ]
+
+
+closedTypedRefusals :: Bool
+closedTypedRefusals =
+  case compileRunnable "arithmetic.phil" (arithSource "return 42;") of
+    Left _ -> False
+    Right runnable -> all (check (runnableSystemsArtifact runnable)) cases
+  where
+    check artifact (body, refusal) =
+      let src = arithSource body
+          expected = RunnableClosedUIntError refusal
+      in case (compileRunnable "arithmetic.phil" src,
+               verifyRunnableSourceProjection "arithmetic.phil" src artifact) of
+          (Left producer,Left verifier) -> producer == expected && verifier == expected
+          _ -> False
+    cases =
+      [ ("return (4294967295+1)-1;",
+          site "s0:rLG" (range 7 10 38 50) (range 8 9 48 49)
+            ClosedUIntAdd 4294967295 1 4294967296)
+      , ("return (0-1)*0;",
+          site "s0:rLG" (range 7 10 38 41) (range 8 9 39 40)
+            ClosedUIntSubtract 0 1 (-1))
+      , ("return 65536*65536-1;",
+          site "s0:rL" (range 6 9 37 48) (range 7 8 42 43)
+            ClosedUIntMultiply 65536 65536 4294967296)
+      , ("let dead=4294967295+1; return 0;",
+          site "s0:r" (range 8 11 39 51) (range 9 10 49 50)
+            ClosedUIntAdd 4294967295 1 4294967296)
+      , ("return 0+4294967296;",
+          ClosedUIntLiteral "s0:rR" (range 8 9 39 49) "4294967296"
+            (ClosedUIntLiteralOutOfRange 32 4294967296))
+      ]
+    range i j start end = UIntExtent i j start end start end
+    site identity whole operator op left right result =
+      ClosedUIntOperation identity whole operator op left right result (ClosedUIntResultOutOfRange 32 result)
+
+closedExactOperatorFree :: Bool
+closedExactOperatorFree = all check fixtures
+  where
+    check (body,sourceHash,sourceEnd,tokenCount,definitions,returnId,events) =
+      let source = arithSource body
+      in case compileRunnable "arithmetic.phil" source of
+        Left _ -> False
+        Right runnable ->
+          let artifact = runnableSystemsArtifact runnable
+              contract = systemsArtifactStageContract artifact
+              expectedOps = [OpScalarLiteral (ValueId name) (ScalarUIntLiteral 32 value)
+                            | (name,value) <- definitions]
+              declaration = ("D",[whole "0" "0","1,2,10,15,10,15","3,4,24,28,24,28",
+                                   whole "4" "28","absent"])
+              whole first start =
+                Text.intercalate "," [first,tokenCount,start,sourceEnd,start,sourceEnd]
+              expectedRows = zipWith testRow [1..]
+                (declaration : events ++ [("Z",["0","0","complete","0","0"])])
+          in runnableSourceDigest runnable == Digest sourceHash
+            && stageSourceArtifactDigest contract == Digest sourceHash
+            && drop 1 (stageTraceRelation contract) == expectedRows
+            && verifyRunnableSourceProjection "arithmetic.phil" source artifact == Right ()
+            && case mainFunction artifact of
+              Nothing -> False
+              Just fn ->
+                systemsFunctionValues fn == Map.fromList
+                  [(ValueId name, SystemsValue (ValueId name) (TypedScalar (ScalarUInt 32)) Nothing)
+                    | (name,_) <- definitions]
+                  && case Map.lookup (systemsFunctionEntry fn) (systemsFunctionBlocks fn) of
+                    Just block -> systemsBlockOps block == expectedOps
+                      && systemsBlockTerminator block == TermReturnScalar (ValueId returnId)
+                    Nothing -> False
+    direct = "synthetic.return.value.0"
+    x = "source.value.x"
+    xEvents =
+      [ ("I", ["s0:r","8,9,38,40,38,40","42","32","42"])
+      , ("L", ["0","5,10,30,42,30,42","b0:6","6,7,34,36,34,36","x","s0:r","define",x,"","32","42"])
+      ]
+    -- Exact frozen R02 ASCII bytes, including spaces and the final LF.
+    -- Digests and half-open Text/UTF-8 offsets are fixture constants.
+    fixtures =
+      [ ("return 42;","2b0e7506f56e8b80be333e1024b7d69e6601a3447e74aa05797d3dec6ba00f5a",
+          "43","9",[(direct,42)],direct,
+          [ ("I", ["s0:r","6,7,37,39,37,39","42","32","42"])
+          , ("R", ["0","5,8,30,41,30,41","s0:r","define",direct,"32","42"])
+          ])
+      , ("let x = 42; return x;","d1ed8de2eaaf49ad925bdf2357c729ce41af513b1f8efa47d8130da7618cb652",
+          "54","14",[(x,42)],x,xEvents ++
+          [ ("N", ["s1:r","11,12,49,50,49,50","x","b0:6","s0:r",x,"32","42"])
+          , ("R", ["1","10,13,42,52,42,52","s1:r","reference",x,"32","42"])
+          ])
+      , ("let x = 42; let y = (x); return y;",
+          "98b4bacbf9e8380f362f4c5116555bfa356babce90b66a56d2b2e4cb850ea3f0",
+          "67","21",[(x,42)],x,xEvents ++
+          [ ("N", ["s1:rG","14,15,51,52,51,52","x","b0:6","s0:r",x,"32","42"])
+          , ("G", ["s1:r","13,16,50,53,50,53","s1:rG","32","42"])
+          , ("L", ["1","10,17,42,55,42,55","b1:11","11,12,46,48,46,48","y","s1:r","alias",x,"b0:6","32","42"])
+          , ("N", ["s2:r","18,19,62,63,62,63","y","b1:11","s1:r",x,"32","42"])
+          , ("R", ["2","17,20,55,65,55,65","s2:r","reference",x,"32","42"])
+          ])
+      , ("return (42);","bf10b48b85f9112220af4cd2bd6835e3c6915294d42494516baa28531ef3237a",
+          "45","11",[(direct,42)],direct,
+          [ ("I", ["s0:rG","7,8,38,40,38,40","42","32","42"])
+          , ("G", ["s0:r","6,9,37,41,37,41","s0:rG","32","42"])
+          , ("R", ["0","5,10,30,43,30,43","s0:r","define",direct,"32","42"])
+          ])
+      ]
+
+-- Simulate divergence of the producer's completion serializer without
+-- changing the Core result, source digest, program or stage identity.
+closedCompletionDivergence :: Bool
+closedCompletionDivergence =
+  case compileRunnable "arithmetic.phil" source of
+    Left _ -> False
+    Right runnable ->
+      let exact = runnableSystemsArtifact runnable
+          contract = systemsArtifactStageContract exact
+          (prefix,suffix) = splitAt 4 (stageTraceRelation contract)
+          refuse fields =
+            let changed = rebindStage (\s -> s {stageTraceRelation = prefix ++ [testRow 4 ("Z",fields)]}) exact
+            in changed /= exact && verifyRunnableSourceProjection "arithmetic.phil" source changed ==
+               Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+      in length prefix == 4 && suffix == [testRow 4 ("Z",["0","0","complete","0","0"])]
+        && verifyRunnableSourceProjection "arithmetic.phil" source exact == Right ()
+        && all refuse
+          [ ["1","0","complete","0","0"], ["0","1","complete","0","0"]
+          , ["0","0","incomplete","0","0"], ["0","0","complete","1","0"]
+          , ["0","0","complete","0","1"], ["0","0","complete","0"]
+          , ["0","0","complete","0","0","0"]
+          ]
+  where
+    source = arithSource "return 42;"
+
+closedAdversarialEvidence :: Bool
+closedAdversarialEvidence = binary && alias && inventory
+  where
+    mutationFixture body produce =
+      let source = arithSource body
+      in case compileRunnable "arithmetic.phil" source of
+        Left _ -> False
+        Right runnable ->
+          let exact = runnableSystemsArtifact runnable
+              candidates = produce exact
+              refuse candidate = candidate /= exact
+                && verifyRunnableSourceProjection "arithmetic.phil" source candidate
+                    == Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+          in not (null candidates)
+            && verifyRunnableSourceProjection "arithmetic.phil" source exact == Right ()
+            && all refuse candidates
+    binary = mutationFixture "let a=7; let b=7; return (a+b)+(b+a);" $ \artifact ->
+      [ -- The swapped names have equal mathematical values, distinct binders.
+        modifyArtifactField 7 [(2,"a"),(3,"b0:6"),(4,"s0:r"),(5,"source.value.a")] $
+          modifyArtifactField 6 [(2,"b"),(3,"b1:11"),(4,"s1:r"),(5,"source.value.b")] artifact
+      , -- Same operator/result, but replay the first addition's exact site.
+        rebindSite 8 12 artifact
+      , modifyArtifactField 6 [(1,"17,18,57,58,57,58")] artifact
+      , modifyArtifactField 8 [(6,"16")] artifact
+      ]
+    alias = mutationFixture "let a=7; let b=7; let c=(a); let d=c; let dead=2+2; return (d);" $ \artifact ->
+      [ -- Replace a with the equal-valued b in the grouped alias, then make
+        -- all dependent roots and the returned value agree with the mutation.
+        reboundTarget $
+          adjustEntryBlock (\b -> b {systemsBlockTerminator = TermReturnScalar (ValueId "source.value.b")}) $
+          foldr (uncurry modifyArtifactField) artifact
+            [(6,[(2,"b"),(3,"b1:11"),(4,"s1:r"),(5,"source.value.b")]),
+             (8,[(7,"source.value.b"),(8,"b1:11")]),(9,[(5,"source.value.b")]),
+             (10,[(7,"source.value.b")]),(15,[(5,"source.value.b")]),
+             (17,[(4,"source.value.b")])]
+      ]
+    inventory = mutationFixture "return (2 + 3) * 4;" $ \artifact ->
+      case mainFunction artifact of
+        Nothing -> []
+        Just fn ->
+          let newId = ValueId "synthetic.intermediate.0"
+              oldId = ValueId "synthetic.return.value.0"
+              values = systemsFunctionValues fn
+              withValues updated = replaceMainFunction (fn {systemsFunctionValues = updated}) artifact
+          in [reboundTarget $
+                adjustEntryBlock (\b -> b
+                  {systemsBlockOps = OpScalarLiteral newId (ScalarUIntLiteral 32 5) : systemsBlockOps b}) $
+                withValues (Map.insert newId (SystemsValue newId (TypedScalar (ScalarUInt 32)) Nothing) values)
+             , reboundTarget $ withValues (Map.adjust
+                 (\v -> v {systemsStorageIdentity = Just "invented-storage"}) oldId values)
+             , reboundTarget $ adjustEntryBlock
+                 (\b -> b {systemsBlockOps = [OpScalarLiteral oldId (ScalarUIntLiteral 16 20)]}) $
+                 withValues (Map.adjust (\v -> v {systemsValueRole = TypedScalar (ScalarUInt 16)}) oldId values)
+             ]
+    reboundTarget artifact = rebindStage (\s -> s
+      {stageTargetArtifactDigest = systemsProgramDigest (systemsArtifactProgram artifact)}) artifact
+    modifyArtifactField :: Int -> [(Int,Text)] -> SystemsArtifact -> SystemsArtifact
+    modifyArtifactField index pairs = alterEvidence index $ \row ->
+      Text.intercalate ":" [case lookup (i-3) pairs of
+          Nothing -> token
+          Just content -> testField content
+        | (i,token) <- zip [0..] (Text.splitOn ":" row)]
+    rebindSite :: Int -> Int -> SystemsArtifact -> SystemsArtifact
+    rebindSite from to artifact =
+      case drop from (stageTraceRelation (systemsArtifactStageContract artifact)) of
+        original:_ -> alterEvidence to (\row -> Text.intercalate ":"
+          (take 13 (Text.splitOn ":" row) ++ drop 13 (Text.splitOn ":" original))) artifact
+        [] -> artifact
+    alterEvidence :: Int -> (Text -> Text) -> SystemsArtifact -> SystemsArtifact
+    alterEvidence index f = rebindStage (\s -> s
+      { stageTraceRelation = zipWith (\i row -> if i == index then f row else row)
+                                     [0..] (stageTraceRelation s) })
+
+closedLegacyAdjacency :: Bool
+closedLegacyAdjacency = bothEntriesAdmit legacyStageId 42
+  (arithSource "let answer = 42return answer")
+
+closedUTF8Binder :: Bool
+closedUTF8Binder = case compileRunnable "arithmetic.phil" source of
+  Left _ -> False
+  Right runnable ->
+    let artifact = runnableSystemsArtifact runnable
+        trace = stageTraceRelation (systemsArtifactStageContract artifact)
+        declaration = testRow 3 ("L",["0","5,10,30,45,30,47","b0:6","6,7,34,35,34,36",
+          "λ","s0:r","define","source.value._u955_","","32","41"])
+        use = testRow 4 ("N",["s1:rL","11,12,52,53,54,56","λ","b0:6","s0:r","source.value._u955_","32","41"])
+    in declaration `elem` trace && use `elem` trace && arithResult 42 runnable
+      && verifyRunnableSourceProjection "arithmetic.phil" source artifact == Right ()
+  where
+    source = arithSource "let λ=41; // é\nreturn λ+1;"
+
 
 mainFunction :: SystemsArtifact -> Maybe SystemsFunction
 mainFunction artifact =
