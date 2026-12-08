@@ -13,6 +13,7 @@ import Data.Set (Set)
 import Data.Text (Text)
 import Phil.Compiler.SourceArchitecture
   ( CheckedSourceArchitecture (..)
+  , firstUnsupportedRecordPattern
   , sourceComponentDefinitionSemantics
   )
 import Phil.Compiler.SourceBundle
@@ -60,7 +61,8 @@ data CheckedSourceCoreCorrespondence = CheckedSourceCoreCorrespondence
   deriving (Eq, Show)
 
 data SourceCoreCorrespondenceError
-  = SourceCoreDuplicateSourceFunction Text
+  = SourceCoreUnsupportedRecordPattern SourceSpan
+  | SourceCoreDuplicateSourceFunction Text
   | SourceCoreFunctionSetMismatch (Set Text) (Set Text)
   | SourceCoreFunctionKeyMismatch Text Text
   | SourceCoreMissingSourceFunction Text
@@ -76,6 +78,9 @@ verifySourceCoreCorrespondence
   -> CoreSystemsProgram
   -> Either SourceCoreCorrespondenceError CheckedSourceCoreCorrespondence
 verifySourceCoreCorrespondence architecture program = do
+  case firstUnsupportedRecordPattern (checkedSourceArchitectureBundle architecture) of
+    Just spanValue -> Left (SourceCoreUnsupportedRecordPattern spanValue)
+    Nothing -> Right ()
   sourceFunctions <- collectSourceFunctions
     (checkedSourceUnits (checkedSourceArchitectureBundle architecture))
   let coreFunctions = coreProgramFunctions program
