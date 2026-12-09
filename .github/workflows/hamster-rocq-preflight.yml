@@ -26,6 +26,9 @@ jobs:
         fetch-depth: 0
         persist-credentials: false
     - name: Bind actual hosted event and reconstruct exact accepted candidate object
+      env:
+        PHIL_EVENT_BEFORE: ${{ github.event.before }}
+        PHIL_EVENT_FORCED: ${{ github.event.forced }}
       shell: bash
       run: |
         set -euo pipefail
@@ -33,7 +36,19 @@ jobs:
         git config --global --add safe.directory "$PWD"
         actual_event_sha=$(git rev-parse HEAD)
         test "$actual_event_sha" = "$GITHUB_SHA"
-        test "$(git rev-parse HEAD^1^{tree})" = '9ada006180642750b01cc1d0f7185985cbdb42f0'
+        test "$GITHUB_REPOSITORY" = abiggerhammer/phil
+        test "$GITHUB_EVENT_NAME" = push
+        test "$GITHUB_REF" = refs/heads/hamster/rocq-preflight/primitive-generic-kind-pilot-2064-actual-base
+        test "$GITHUB_RUN_ATTEMPT" = 1
+        test "$GITHUB_WORKFLOW_SHA" = "$actual_event_sha"
+        test "$PHIL_EVENT_BEFORE" = '88180e99a43e5af05ef55a108e95441ff87ce28d'
+        test "$PHIL_EVENT_FORCED" = false
+        prior_carrier='88180e99a43e5af05ef55a108e95441ff87ce28d'
+        test "$(git show -s --format=%P "$actual_event_sha")" = "$prior_carrier"
+        test "$(git rev-parse "$prior_carrier^{tree}")" = '0a281c45a9cfcacd2dd72337be5a11ad1d846f13'
+        test "$(git -c core.quotePath=true diff --name-status --no-renames "$prior_carrier" "$actual_event_sha")" = "$(printf 'M\t%s' '.github/workflows/hamster-rocq-preflight.yml')"
+        test "$(git rev-parse "$prior_carrier:.github/workflows/hamster-rocq-preflight.yml")" = 'a52c6ac677e32c907b470387d0ffee4976dfb427'
+        test "$(git rev-parse "$prior_carrier^1^{tree}")" = '9ada006180642750b01cc1d0f7185985cbdb42f0'
         for parent in f71c0554426a0e4f63afea1c06f2c054dfe1e471 f68ce827ec852c1f0b217b610eb1e9ab3d08ed01; do
           test "$(git cat-file -t "$parent")" = commit
         done
@@ -41,7 +56,7 @@ jobs:
         restored=$(git hash-object -t commit -w --stdin < "$RUNNER_TEMP/qual-evidence/candidate.commit")
         test "$restored" = "$EXPECTED_HEAD"
         test "$(git rev-parse "$restored^{tree}")" = '9ada006180642750b01cc1d0f7185985cbdb42f0'
-        test "$(git show -s --format=%P "$actual_event_sha")" = "$restored"
+        test "$(git show -s --format=%P "$prior_carrier")" = "$restored"
         test "$(git -c core.quotePath=true diff --name-status --no-renames "$restored" "$actual_event_sha")" = "$(printf 'M\t%s\n' '.github/workflows/hamster-rocq-preflight.yml' '.github/workflows/phase1-int-001-source-architecture.yml' '.github/workflows/phase1-int-001-source-systems.yml' '.github/workflows/phase1-int-001-witness-e2e.yml' '.github/workflows/phase1-int-002-manifest-closure.yml')"
         test "$(git ls-tree "$restored" -- '.github/workflows/hamster-rocq-preflight.yml')" = "$(printf '100644 blob %s\t%s' 'ca9188eaad1f9d9b188e93918bafe87453d37c57' '.github/workflows/hamster-rocq-preflight.yml')"
         test "$(git ls-tree "$actual_event_sha" -- '.github/workflows/hamster-rocq-preflight.yml')" = "$(printf '100644 blob %s\t%s' "$(git rev-parse "$actual_event_sha:.github/workflows/hamster-rocq-preflight.yml")" '.github/workflows/hamster-rocq-preflight.yml')"
@@ -53,7 +68,7 @@ jobs:
         test "$(git ls-tree "$actual_event_sha" -- '.github/workflows/phase1-int-001-witness-e2e.yml')" = "$(printf '100644 blob %s\t%s' 'b079eade84489e9a6924f12495bdd69dd01fbbc6' '.github/workflows/phase1-int-001-witness-e2e.yml')"
         test "$(git ls-tree "$restored" -- '.github/workflows/phase1-int-002-manifest-closure.yml')" = "$(printf '100644 blob %s\t%s' '6faf9b91810cef9521d2fcff328f3edb63ecab26' '.github/workflows/phase1-int-002-manifest-closure.yml')"
         test "$(git ls-tree "$actual_event_sha" -- '.github/workflows/phase1-int-002-manifest-closure.yml')" = "$(printf '100644 blob %s\t%s' 'be88aa6a25d964b41f35e464f37f844eee212d95' '.github/workflows/phase1-int-002-manifest-closure.yml')"
-        printf 'provider_event_sha=%s\nworkflow_sha=%s\nworkflow_ref=%s\ncarrier_sha=%s\nrestored_candidate_sha=%s\nrun_id=%s\nattempt=%s\n' "$actual_event_sha" "$GITHUB_WORKFLOW_SHA" "$GITHUB_WORKFLOW_REF" "$(git rev-parse HEAD^1)" "$restored" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" | tee "$RUNNER_TEMP/qual-evidence/subject.txt"
+        printf 'provider_event_sha=%s\nworkflow_sha=%s\nworkflow_ref=%s\ncarrier_sha=%s\nprevious_run_id=48419027029\nprevious_attempt=1\nrestored_candidate_sha=%s\nrun_id=%s\nattempt=%s\n' "$actual_event_sha" "$GITHUB_WORKFLOW_SHA" "$GITHUB_WORKFLOW_REF" "$(git rev-parse HEAD^1)" "$restored" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" | tee "$RUNNER_TEMP/qual-evidence/subject.txt"
         git show "$actual_event_sha:.github/workflows/hamster-rocq-preflight.yml" > "$RUNNER_TEMP/qual-evidence/hosted-workflow.yml"
         git checkout --detach "$restored"
         test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
@@ -67,10 +82,25 @@ jobs:
         set -euo pipefail
         out="$RUNNER_TEMP/qual-evidence"
         printf 'Rocq image: rocq/rocq-prover@sha256:33926fb3757b2b560c3844157bd64173a26b6d338a256be1ae5eec8df2019025\n' | tee "$out/image.txt"
-        if test -n "${COMPILER:-}"; then export PATH="/home/rocq/.opam/$COMPILER/bin:$PATH"; fi
+        # GitHub sets HOME=/github/home in this container even with --user root.
+        test "${COMPILER:-}" = "4.14.2+flambda"
+        opam_root=/home/rocq/.opam
+        test -f "$opam_root/config"
+        switch_bin="$opam_root/$COMPILER/bin"
+        test -x "$switch_bin/rocq"
+        export PATH="$switch_bin:$PATH"
+        test "$(command -v rocq)" = "$switch_bin/rocq"
         rocq --version | tee "$out/rocq-version.txt"
         sha256sum "$(readlink -f "$(command -v rocq)")" > "$out/rocq-binary.sha256"
-        opam list --installed > "$out/opam-installed.txt"
+        printf 'opam root: %s\nopam switch: %s\n' "$opam_root" "$COMPILER" > "$out/opam-context.txt"
+        opam list --root="$opam_root" --switch="$COMPILER" --installed > "$out/opam-installed.txt"
+        LC_ALL=C awk '
+          /^[[:space:]]*($|#)/ { next }
+          NF < 2 || $1 !~ /^[A-Za-z0-9][A-Za-z0-9_+-]*$/ ||
+            $2 !~ /^[A-Za-z0-9_.+~-]+$/ || $2 !~ /[A-Za-z0-9]/ { exit 1 }
+          { n++ }
+          END { if (!n) exit 1 }
+        ' "$out/opam-installed.txt"
         printf 'set -x\n' > "$RUNNER_TEMP/qual-command-trace.sh"
         BASH_ENV="$RUNNER_TEMP/qual-command-trace.sh" GITHUB_SHA="$EXPECTED_HEAD" python3 scripts/ci/rocq-refinement-preflight.py 2>&1 | tee "$out/source-spine.log"
     - name: Retain complete named identity payloads and assumption outputs
@@ -145,441 +175,6 @@ jobs:
       uses: actions/upload-artifact@v4
       with:
         name: rocq-source-spine-evidence-${{ github.run_id }}-${{ github.run_attempt }}
-        path: ${{ runner.temp }}/qual-evidence
-        if-no-files-found: error
-        include-hidden-files: true
-  primitive-kind-pilot-production-preflight:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-    - uses: actions/checkout@v4
-      with:
-        fetch-depth: 0
-        persist-credentials: false
-    - name: Bind actual hosted event and reconstruct exact accepted candidate object
-      shell: bash
-      run: |
-        set -euo pipefail
-        mkdir -p "$RUNNER_TEMP/qual-evidence"
-        git config --global --add safe.directory "$PWD"
-        actual_event_sha=$(git rev-parse HEAD)
-        test "$actual_event_sha" = "$GITHUB_SHA"
-        test "$(git rev-parse HEAD^1^{tree})" = '9ada006180642750b01cc1d0f7185985cbdb42f0'
-        for parent in f71c0554426a0e4f63afea1c06f2c054dfe1e471 f68ce827ec852c1f0b217b610eb1e9ab3d08ed01; do
-          test "$(git cat-file -t "$parent")" = commit
-        done
-        printf '%s' 'dHJlZSA5YWRhMDA2MTgwNjQyNzUwYjAxY2MxZDBmNzE4NTk4NWNiZGI0MmYwCnBhcmVudCBmNzFjMDU1NDQyNmEwZTRmNjNhZmVhMWMwNmYyYzA1NGRmZTFlNDcxCnBhcmVudCBmNjhjZTgyN2VjODUyYzFmMGIyMTdiNjEwZWIxZTlhYjNkMDhlZDAxCmF1dGhvciBQaGlsIFJvY3EgUmVmaW5lbWVudCBXYXRjaCA8cm9jcS13YXRjaEB1c2Vycy5pbnZhbGlkPiAxNzk2NzEwNDQwICswMDAwCmNvbW1pdHRlciBQaGlsIFJvY3EgUmVmaW5lbWVudCBXYXRjaCA8cm9jcS13YXRjaEB1c2Vycy5pbnZhbGlkPiAxNzk2NzEwNDQwICswMDAwCgpCaW5kIGFjY2VwdGVkIHByaW1pdGl2ZSBnZW5lcmljLWtpbmQgcGlsb3QgdG8gaW50ZWdyYXRlZCBBUklUSCBtYWluCgpQcml2YXRlIHNjcmF0Y2ggcXVhbGlmaWNhdGlvbiBzdWJqZWN0IG9ubHkuIFByb2R1Y3Qgc291cmNlIGFuZCBhY2NlcHRlZCB0ZWNobmljYWwgY29udHJhY3RzIGFyZSB1bmNoYW5nZWQuClRyZWUgcmVjb25zdHJ1Y3RlZCBmcm9tIHRoZSBhY2NlcHRlZCAjMjA2NCBzb3VyY2UgY29tcG9zaXRpb24gb3ZlciBpbnRlZ3JhdGVkIG1haW4uCg==' | base64 -d > "$RUNNER_TEMP/qual-evidence/candidate.commit"
-        restored=$(git hash-object -t commit -w --stdin < "$RUNNER_TEMP/qual-evidence/candidate.commit")
-        test "$restored" = "$EXPECTED_HEAD"
-        test "$(git rev-parse "$restored^{tree}")" = '9ada006180642750b01cc1d0f7185985cbdb42f0'
-        test "$(git show -s --format=%P "$actual_event_sha")" = "$restored"
-        test "$(git -c core.quotePath=true diff --name-status --no-renames "$restored" "$actual_event_sha")" = "$(printf 'M\t%s\n' '.github/workflows/hamster-rocq-preflight.yml' '.github/workflows/phase1-int-001-source-architecture.yml' '.github/workflows/phase1-int-001-source-systems.yml' '.github/workflows/phase1-int-001-witness-e2e.yml' '.github/workflows/phase1-int-002-manifest-closure.yml')"
-        test "$(git ls-tree "$restored" -- '.github/workflows/hamster-rocq-preflight.yml')" = "$(printf '100644 blob %s\t%s' 'ca9188eaad1f9d9b188e93918bafe87453d37c57' '.github/workflows/hamster-rocq-preflight.yml')"
-        test "$(git ls-tree "$actual_event_sha" -- '.github/workflows/hamster-rocq-preflight.yml')" = "$(printf '100644 blob %s\t%s' "$(git rev-parse "$actual_event_sha:.github/workflows/hamster-rocq-preflight.yml")" '.github/workflows/hamster-rocq-preflight.yml')"
-        test "$(git ls-tree "$restored" -- '.github/workflows/phase1-int-001-source-architecture.yml')" = "$(printf '100644 blob %s\t%s' '7c4cde6f75929959a2dfde678310abdd6446eebc' '.github/workflows/phase1-int-001-source-architecture.yml')"
-        test "$(git ls-tree "$actual_event_sha" -- '.github/workflows/phase1-int-001-source-architecture.yml')" = "$(printf '100644 blob %s\t%s' '12ac5f21b60d9e28641ca5d0b218b9616453ef62' '.github/workflows/phase1-int-001-source-architecture.yml')"
-        test "$(git ls-tree "$restored" -- '.github/workflows/phase1-int-001-source-systems.yml')" = "$(printf '100644 blob %s\t%s' '958913b532fa7e90b4eefbcbd82437ca084fd04d' '.github/workflows/phase1-int-001-source-systems.yml')"
-        test "$(git ls-tree "$actual_event_sha" -- '.github/workflows/phase1-int-001-source-systems.yml')" = "$(printf '100644 blob %s\t%s' '10c4d3e8604050a7579c242b2682a995f3c417fa' '.github/workflows/phase1-int-001-source-systems.yml')"
-        test "$(git ls-tree "$restored" -- '.github/workflows/phase1-int-001-witness-e2e.yml')" = "$(printf '100644 blob %s\t%s' '053b021488155a941630d3866324ea80b4b84916' '.github/workflows/phase1-int-001-witness-e2e.yml')"
-        test "$(git ls-tree "$actual_event_sha" -- '.github/workflows/phase1-int-001-witness-e2e.yml')" = "$(printf '100644 blob %s\t%s' 'b079eade84489e9a6924f12495bdd69dd01fbbc6' '.github/workflows/phase1-int-001-witness-e2e.yml')"
-        test "$(git ls-tree "$restored" -- '.github/workflows/phase1-int-002-manifest-closure.yml')" = "$(printf '100644 blob %s\t%s' '6faf9b91810cef9521d2fcff328f3edb63ecab26' '.github/workflows/phase1-int-002-manifest-closure.yml')"
-        test "$(git ls-tree "$actual_event_sha" -- '.github/workflows/phase1-int-002-manifest-closure.yml')" = "$(printf '100644 blob %s\t%s' 'be88aa6a25d964b41f35e464f37f844eee212d95' '.github/workflows/phase1-int-002-manifest-closure.yml')"
-        printf 'provider_event_sha=%s\nworkflow_sha=%s\nworkflow_ref=%s\ncarrier_sha=%s\nrestored_candidate_sha=%s\nrun_id=%s\nattempt=%s\n' "$actual_event_sha" "$GITHUB_WORKFLOW_SHA" "$GITHUB_WORKFLOW_REF" "$(git rev-parse HEAD^1)" "$restored" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" | tee "$RUNNER_TEMP/qual-evidence/subject.txt"
-        git show "$actual_event_sha:.github/workflows/hamster-rocq-preflight.yml" > "$RUNNER_TEMP/qual-evidence/hosted-workflow.yml"
-        git checkout --detach "$restored"
-        test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-        test "$(git rev-parse HEAD^{tree})" = '9ada006180642750b01cc1d0f7185985cbdb42f0'
-        git diff --exit-code HEAD
-        # Keep the real event identity in subject.txt. The retained checks use
-        # EXPECTED_HEAD as the local checked-out source identity, not event metadata.
-    - uses: haskell-actions/setup@v2
-      with:
-        ghc-version: 9.6.7
-        cabal-version: 3.18.1.0
-        cabal-update: false
-    - name: Resolve ordinary hosted Haskell dependencies
-      shell: bash
-      run: |
-        set -euo pipefail
-        (
-        bash scripts/ci/cabal-update-retry.sh
-        ) 2>&1 | tee "$RUNNER_TEMP/qual-evidence/cabal-update.log"
-    - name: Build ordinary regression substrate
-      shell: bash
-      run: |
-        set -euo pipefail
-        (
-        cabal build all --enable-tests
-        ) 2>&1 | tee "$RUNNER_TEMP/qual-evidence/ordinary-build.log"
-    - name: Strict generic harness compilation
-      shell: bash
-      run: |
-        set -euo pipefail
-        (
-        cabal exec -- ghc --make \
-          -Wall -Werror \
-          -isrc \
-          test/Phase1GrammarV1ReferenceAstGenericParamsMain.hs \
-          -o /tmp/phase1-surface-grammar-ast-generic-params
-
-        sha256sum /tmp/phase1-surface-grammar-ast-generic-params
-        ) 2>&1 | tee "$RUNNER_TEMP/qual-evidence/generic-build.log"
-    - name: Check complete original generic corpus
-      shell: bash
-      run: |
-        set -euo pipefail
-        (
-        python3 scripts/check_phase1_surface_corpus.py --emit-parser-cases \
-          | /tmp/phase1-surface-grammar-ast-generic-params
-        ) 2>&1 | tee "$RUNNER_TEMP/qual-evidence/generic-corpus.log"
-    - name: Run accepted pilot driver with two executable identity capture insertions
-      shell: bash
-      run: |
-        set -euo pipefail
-        python3 - <<'PY2'
-        from pathlib import Path
-        import os,hashlib
-        src=Path('scripts/ci/check-primitive-generic-kind-pilot.sh').read_bytes()
-        assert hashlib.sha256(src).hexdigest()=='449baf297f533fe5520cce10a4c2eaea5060c7915629b9de14acf18341067898'
-        new=src
-        for needle,add in [(b'"$work/real"\n',b'sha256sum "$work/real"\n'),(b'"$work/refusal" --refuse\n',b'sha256sum "$work/refusal"\n')]:
-            assert new.count(b'\n'+needle)==1
-            new=new.replace(b'\n'+needle,b'\n'+add+needle)
-        out=Path(os.environ['RUNNER_TEMP'])/'qual-evidence'/'pilot-with-evidence.sh';out.write_bytes(new)
-        PY2
-        GITHUB_SHA="$EXPECTED_HEAD" bash "$RUNNER_TEMP/qual-evidence/pilot-with-evidence.sh" 2>&1 | tee "$RUNNER_TEMP/qual-evidence/production-refusal.log"
-    - name: Record resolved GHC and dependency commitments
-      shell: bash
-      run: |
-        set -euo pipefail
-        out="$RUNNER_TEMP/qual-evidence"
-        ghc --numeric-version | tee "$out/ghc-version.txt"
-        ghc --info > "$out/ghc-info.txt"
-        cabal --version | tee "$out/cabal-version.txt"
-        ghc-pkg dump > "$out/ghc-pkg-dump.txt"
-        sha256sum "$(readlink -f "$(command -v ghc)")" "$(readlink -f "$(command -v cabal)")" > "$out/compiler-binaries.sha256"
-        find "$(ghc --print-libdir)" -type f -print0 | sort -z | xargs -0 -r sha256sum > "$out/ghc-libdir.sha256"
-        if test -f dist-newstyle/cache/plan.json; then cp dist-newstyle/cache/plan.json "$out/cabal-plan.json"; fi
-        cabal path > "$out/cabal-path.txt"
-        if test -d "$HOME/.cabal/packages"; then find "$HOME/.cabal/packages" -type f -print0 | sort -z | xargs -0 -r sha256sum > "$out/cabal-cache.sha256"; fi
-        printf 'ImageOS=%s\nImageVersion=%s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}" > "$out/runner-image.txt"
-      if: always()
-    - name: Seal evidence payload inventory (including partial attempts)
-      if: always()
-      shell: bash
-      run: |
-        set -euo pipefail
-        mkdir -p "$RUNNER_TEMP/qual-evidence"
-        python3 - <<'PY2'
-        from pathlib import Path
-        import os, hashlib, json
-        root = Path(os.environ['RUNNER_TEMP']) / 'qual-evidence'
-        manifest = root / 'payload-manifest.json'
-        rows = []
-        for p in sorted(root.rglob('*')):
-            if p == manifest: continue
-            if p.is_symlink(): raise SystemExit(f'Unexpected symlink in evidence: {p}')
-            if p.is_file():
-                digest = hashlib.sha256()
-                with p.open('rb') as f:
-                    for block in iter(lambda: f.read(1024 * 1024), b''): digest.update(block)
-                rows.append({'path': p.relative_to(root).as_posix(), 'bytes': p.stat().st_size, 'sha256': digest.hexdigest()})
-        manifest.write_text(json.dumps({'run_id':os.environ['GITHUB_RUN_ID'],'attempt':os.environ['GITHUB_RUN_ATTEMPT'],'job':os.environ['GITHUB_JOB'],'payloads':rows},indent=2)+'\n')
-        PY2
-    - name: Retain rocq-generic-production-evidence
-      if: always()
-      uses: actions/upload-artifact@v4
-      with:
-        name: rocq-generic-production-evidence-${{ github.run_id }}-${{ github.run_attempt }}
-        path: ${{ runner.temp }}/qual-evidence
-        if-no-files-found: error
-        include-hidden-files: true
-  rec-exact-proof:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-    - uses: actions/checkout@v4
-      with:
-        fetch-depth: 0
-        persist-credentials: false
-    - name: Bind actual hosted event and reconstruct exact accepted candidate object
-      shell: bash
-      run: |
-        set -euo pipefail
-        mkdir -p "$RUNNER_TEMP/qual-evidence"
-        git config --global --add safe.directory "$PWD"
-        actual_event_sha=$(git rev-parse HEAD)
-        test "$actual_event_sha" = "$GITHUB_SHA"
-        test "$(git rev-parse HEAD^1^{tree})" = '9ada006180642750b01cc1d0f7185985cbdb42f0'
-        for parent in f71c0554426a0e4f63afea1c06f2c054dfe1e471 f68ce827ec852c1f0b217b610eb1e9ab3d08ed01; do
-          test "$(git cat-file -t "$parent")" = commit
-        done
-        printf '%s' 'dHJlZSA5YWRhMDA2MTgwNjQyNzUwYjAxY2MxZDBmNzE4NTk4NWNiZGI0MmYwCnBhcmVudCBmNzFjMDU1NDQyNmEwZTRmNjNhZmVhMWMwNmYyYzA1NGRmZTFlNDcxCnBhcmVudCBmNjhjZTgyN2VjODUyYzFmMGIyMTdiNjEwZWIxZTlhYjNkMDhlZDAxCmF1dGhvciBQaGlsIFJvY3EgUmVmaW5lbWVudCBXYXRjaCA8cm9jcS13YXRjaEB1c2Vycy5pbnZhbGlkPiAxNzk2NzEwNDQwICswMDAwCmNvbW1pdHRlciBQaGlsIFJvY3EgUmVmaW5lbWVudCBXYXRjaCA8cm9jcS13YXRjaEB1c2Vycy5pbnZhbGlkPiAxNzk2NzEwNDQwICswMDAwCgpCaW5kIGFjY2VwdGVkIHByaW1pdGl2ZSBnZW5lcmljLWtpbmQgcGlsb3QgdG8gaW50ZWdyYXRlZCBBUklUSCBtYWluCgpQcml2YXRlIHNjcmF0Y2ggcXVhbGlmaWNhdGlvbiBzdWJqZWN0IG9ubHkuIFByb2R1Y3Qgc291cmNlIGFuZCBhY2NlcHRlZCB0ZWNobmljYWwgY29udHJhY3RzIGFyZSB1bmNoYW5nZWQuClRyZWUgcmVjb25zdHJ1Y3RlZCBmcm9tIHRoZSBhY2NlcHRlZCAjMjA2NCBzb3VyY2UgY29tcG9zaXRpb24gb3ZlciBpbnRlZ3JhdGVkIG1haW4uCg==' | base64 -d > "$RUNNER_TEMP/qual-evidence/candidate.commit"
-        restored=$(git hash-object -t commit -w --stdin < "$RUNNER_TEMP/qual-evidence/candidate.commit")
-        test "$restored" = "$EXPECTED_HEAD"
-        test "$(git rev-parse "$restored^{tree}")" = '9ada006180642750b01cc1d0f7185985cbdb42f0'
-        test "$(git show -s --format=%P "$actual_event_sha")" = "$restored"
-        test "$(git -c core.quotePath=true diff --name-status --no-renames "$restored" "$actual_event_sha")" = "$(printf 'M\t%s\n' '.github/workflows/hamster-rocq-preflight.yml' '.github/workflows/phase1-int-001-source-architecture.yml' '.github/workflows/phase1-int-001-source-systems.yml' '.github/workflows/phase1-int-001-witness-e2e.yml' '.github/workflows/phase1-int-002-manifest-closure.yml')"
-        test "$(git ls-tree "$restored" -- '.github/workflows/hamster-rocq-preflight.yml')" = "$(printf '100644 blob %s\t%s' 'ca9188eaad1f9d9b188e93918bafe87453d37c57' '.github/workflows/hamster-rocq-preflight.yml')"
-        test "$(git ls-tree "$actual_event_sha" -- '.github/workflows/hamster-rocq-preflight.yml')" = "$(printf '100644 blob %s\t%s' "$(git rev-parse "$actual_event_sha:.github/workflows/hamster-rocq-preflight.yml")" '.github/workflows/hamster-rocq-preflight.yml')"
-        test "$(git ls-tree "$restored" -- '.github/workflows/phase1-int-001-source-architecture.yml')" = "$(printf '100644 blob %s\t%s' '7c4cde6f75929959a2dfde678310abdd6446eebc' '.github/workflows/phase1-int-001-source-architecture.yml')"
-        test "$(git ls-tree "$actual_event_sha" -- '.github/workflows/phase1-int-001-source-architecture.yml')" = "$(printf '100644 blob %s\t%s' '12ac5f21b60d9e28641ca5d0b218b9616453ef62' '.github/workflows/phase1-int-001-source-architecture.yml')"
-        test "$(git ls-tree "$restored" -- '.github/workflows/phase1-int-001-source-systems.yml')" = "$(printf '100644 blob %s\t%s' '958913b532fa7e90b4eefbcbd82437ca084fd04d' '.github/workflows/phase1-int-001-source-systems.yml')"
-        test "$(git ls-tree "$actual_event_sha" -- '.github/workflows/phase1-int-001-source-systems.yml')" = "$(printf '100644 blob %s\t%s' '10c4d3e8604050a7579c242b2682a995f3c417fa' '.github/workflows/phase1-int-001-source-systems.yml')"
-        test "$(git ls-tree "$restored" -- '.github/workflows/phase1-int-001-witness-e2e.yml')" = "$(printf '100644 blob %s\t%s' '053b021488155a941630d3866324ea80b4b84916' '.github/workflows/phase1-int-001-witness-e2e.yml')"
-        test "$(git ls-tree "$actual_event_sha" -- '.github/workflows/phase1-int-001-witness-e2e.yml')" = "$(printf '100644 blob %s\t%s' 'b079eade84489e9a6924f12495bdd69dd01fbbc6' '.github/workflows/phase1-int-001-witness-e2e.yml')"
-        test "$(git ls-tree "$restored" -- '.github/workflows/phase1-int-002-manifest-closure.yml')" = "$(printf '100644 blob %s\t%s' '6faf9b91810cef9521d2fcff328f3edb63ecab26' '.github/workflows/phase1-int-002-manifest-closure.yml')"
-        test "$(git ls-tree "$actual_event_sha" -- '.github/workflows/phase1-int-002-manifest-closure.yml')" = "$(printf '100644 blob %s\t%s' 'be88aa6a25d964b41f35e464f37f844eee212d95' '.github/workflows/phase1-int-002-manifest-closure.yml')"
-        printf 'provider_event_sha=%s\nworkflow_sha=%s\nworkflow_ref=%s\ncarrier_sha=%s\nrestored_candidate_sha=%s\nrun_id=%s\nattempt=%s\n' "$actual_event_sha" "$GITHUB_WORKFLOW_SHA" "$GITHUB_WORKFLOW_REF" "$(git rev-parse HEAD^1)" "$restored" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" | tee "$RUNNER_TEMP/qual-evidence/subject.txt"
-        git show "$actual_event_sha:.github/workflows/hamster-rocq-preflight.yml" > "$RUNNER_TEMP/qual-evidence/hosted-workflow.yml"
-        git checkout --detach "$restored"
-        test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-        test "$(git rev-parse HEAD^{tree})" = '9ada006180642750b01cc1d0f7185985cbdb42f0'
-        git diff --exit-code HEAD
-        # Keep the real event identity in subject.txt. The retained checks use
-        # EXPECTED_HEAD as the local checked-out source identity, not event metadata.
-    - name: Exact REC proofs and extracted kernels
-      shell: bash
-      run: |
-        set -euo pipefail
-        (
-        set -euo pipefail
-        test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-        image=rocq/rocq-prover@sha256:33926fb3757b2b560c3844157bd64173a26b6d338a256be1ae5eec8df2019025
-        docker pull "$image"
-        docker image inspect "$image" > "$RUNNER_TEMP/qual-evidence/rec-image.json"
-        docker create --name rec02b-proof --network none \
-          --mount type=bind,src="$PWD/proof/Phil/Surface/RecordProductionREC02B.v",dst=/input/RecordProductionREC02B.v,readonly \
-          --mount type=bind,src="$PWD/proof/Phil/Verification",dst=/input/verification,readonly \
-          "$image" bash -c '
-            set -euo pipefail
-            rocq --version
-            mkdir -p /tmp/check/proof/Phil/{Surface,Verification}
-            cd /tmp/check
-            cp /input/RecordProductionREC02B.v proof/Phil/Surface/
-            cp /input/verification/{FSEM05SteveGetSelectedSourceEvents,FSEM06SteveGetSelectedCorePayloadRefinement,P9G3SteveGetSelectedTraceRefinement}.v proof/Phil/Verification/
-            paths=(Surface/RecordProductionREC02B Verification/FSEM05SteveGetSelectedSourceEvents Verification/FSEM06SteveGetSelectedCorePayloadRefinement Verification/P9G3SteveGetSelectedTraceRefinement)
-            counts=(8 20 32 22)
-            for i in "${!paths[@]}"; do
-              name="${paths[i]}"
-              rocq c -Q proof/Phil Phil "proof/Phil/$name.v" | tee assumptions.log
-              cp assumptions.log "assumptions-$i.log"
-            test "$(grep -c "^Closed under the global context" assumptions.log)" -eq "${counts[i]}"
-              if grep -E "^Axioms:" assumptions.log >/dev/null; then
-                echo "forbidden Axioms: heading in assumptions.log" >&2
-                exit 1
-              else
-                grep_status=$?
-                if [[ "$grep_status" -ne 1 ]]; then
-                  echo "unable to inspect assumptions.log (grep exit ${grep_status})" >&2
-                  exit "$grep_status"
-                fi
-              fi
-            done
-            rocq check -Q proof/Phil Phil Phil.Surface.RecordProductionREC02B Phil.Verification.FSEM05SteveGetSelectedSourceEvents Phil.Verification.FSEM06SteveGetSelectedCorePayloadRefinement Phil.Verification.P9G3SteveGetSelectedTraceRefinement
-            test -s FSEM06SteveGetNativeKernel.hs
-            test -s P9G3OriginalInputKernel.hs
-            sha256sum FSEM06SteveGetNativeKernel.hs P9G3OriginalInputKernel.hs > SHA256SUMS
-          '
-        trap 'docker rm -f rec02b-proof >/dev/null' EXIT
-        docker start -a rec02b-proof
-        test "$(docker inspect --format '{{.State.ExitCode}}' rec02b-proof)" = 0
-        mkdir -p "$RUNNER_TEMP/rec02b-kernels"
-        for f in FSEM06SteveGetNativeKernel.hs P9G3OriginalInputKernel.hs SHA256SUMS; do
-          docker cp "rec02b-proof:/tmp/check/$f" "$RUNNER_TEMP/rec02b-kernels/"
-        done
-        for i in 0 1 2 3; do docker cp "rec02b-proof:/tmp/check/assumptions-$i.log" "$RUNNER_TEMP/qual-evidence/"; done
-        (cd "$RUNNER_TEMP/rec02b-kernels" && sha256sum -c SHA256SUMS)
-        cp -a "$RUNNER_TEMP/rec02b-kernels" "$RUNNER_TEMP/qual-evidence/rec02b-kernels"
-        ) 2>&1 | tee "$RUNNER_TEMP/qual-evidence/rec-proof.log"
-    - uses: actions/upload-artifact@v4
-      with:
-        name: rec02b-exact-regression-kernels-${{ github.run_id }}-${{ github.run_attempt }}
-        path: ${{ runner.temp }}/rec02b-kernels
-        if-no-files-found: error
-    - name: Seal evidence payload inventory (including partial attempts)
-      if: always()
-      shell: bash
-      run: |
-        set -euo pipefail
-        mkdir -p "$RUNNER_TEMP/qual-evidence"
-        python3 - <<'PY2'
-        from pathlib import Path
-        import os, hashlib, json
-        root = Path(os.environ['RUNNER_TEMP']) / 'qual-evidence'
-        manifest = root / 'payload-manifest.json'
-        rows = []
-        for p in sorted(root.rglob('*')):
-            if p == manifest: continue
-            if p.is_symlink(): raise SystemExit(f'Unexpected symlink in evidence: {p}')
-            if p.is_file():
-                digest = hashlib.sha256()
-                with p.open('rb') as f:
-                    for block in iter(lambda: f.read(1024 * 1024), b''): digest.update(block)
-                rows.append({'path': p.relative_to(root).as_posix(), 'bytes': p.stat().st_size, 'sha256': digest.hexdigest()})
-        manifest.write_text(json.dumps({'run_id':os.environ['GITHUB_RUN_ID'],'attempt':os.environ['GITHUB_RUN_ATTEMPT'],'job':os.environ['GITHUB_JOB'],'payloads':rows},indent=2)+'\n')
-        PY2
-    - name: Retain rocq-rec-proof-evidence
-      if: always()
-      uses: actions/upload-artifact@v4
-      with:
-        name: rocq-rec-proof-evidence-${{ github.run_id }}-${{ github.run_attempt }}
-        path: ${{ runner.temp }}/qual-evidence
-        if-no-files-found: error
-        include-hidden-files: true
-  rec-strict-native:
-    needs: rec-exact-proof
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-    - uses: actions/checkout@v4
-      with:
-        fetch-depth: 0
-        persist-credentials: false
-    - name: Bind actual hosted event and reconstruct exact accepted candidate object
-      shell: bash
-      run: |
-        set -euo pipefail
-        mkdir -p "$RUNNER_TEMP/qual-evidence"
-        git config --global --add safe.directory "$PWD"
-        actual_event_sha=$(git rev-parse HEAD)
-        test "$actual_event_sha" = "$GITHUB_SHA"
-        test "$(git rev-parse HEAD^1^{tree})" = '9ada006180642750b01cc1d0f7185985cbdb42f0'
-        for parent in f71c0554426a0e4f63afea1c06f2c054dfe1e471 f68ce827ec852c1f0b217b610eb1e9ab3d08ed01; do
-          test "$(git cat-file -t "$parent")" = commit
-        done
-        printf '%s' 'dHJlZSA5YWRhMDA2MTgwNjQyNzUwYjAxY2MxZDBmNzE4NTk4NWNiZGI0MmYwCnBhcmVudCBmNzFjMDU1NDQyNmEwZTRmNjNhZmVhMWMwNmYyYzA1NGRmZTFlNDcxCnBhcmVudCBmNjhjZTgyN2VjODUyYzFmMGIyMTdiNjEwZWIxZTlhYjNkMDhlZDAxCmF1dGhvciBQaGlsIFJvY3EgUmVmaW5lbWVudCBXYXRjaCA8cm9jcS13YXRjaEB1c2Vycy5pbnZhbGlkPiAxNzk2NzEwNDQwICswMDAwCmNvbW1pdHRlciBQaGlsIFJvY3EgUmVmaW5lbWVudCBXYXRjaCA8cm9jcS13YXRjaEB1c2Vycy5pbnZhbGlkPiAxNzk2NzEwNDQwICswMDAwCgpCaW5kIGFjY2VwdGVkIHByaW1pdGl2ZSBnZW5lcmljLWtpbmQgcGlsb3QgdG8gaW50ZWdyYXRlZCBBUklUSCBtYWluCgpQcml2YXRlIHNjcmF0Y2ggcXVhbGlmaWNhdGlvbiBzdWJqZWN0IG9ubHkuIFByb2R1Y3Qgc291cmNlIGFuZCBhY2NlcHRlZCB0ZWNobmljYWwgY29udHJhY3RzIGFyZSB1bmNoYW5nZWQuClRyZWUgcmVjb25zdHJ1Y3RlZCBmcm9tIHRoZSBhY2NlcHRlZCAjMjA2NCBzb3VyY2UgY29tcG9zaXRpb24gb3ZlciBpbnRlZ3JhdGVkIG1haW4uCg==' | base64 -d > "$RUNNER_TEMP/qual-evidence/candidate.commit"
-        restored=$(git hash-object -t commit -w --stdin < "$RUNNER_TEMP/qual-evidence/candidate.commit")
-        test "$restored" = "$EXPECTED_HEAD"
-        test "$(git rev-parse "$restored^{tree}")" = '9ada006180642750b01cc1d0f7185985cbdb42f0'
-        test "$(git show -s --format=%P "$actual_event_sha")" = "$restored"
-        test "$(git -c core.quotePath=true diff --name-status --no-renames "$restored" "$actual_event_sha")" = "$(printf 'M\t%s\n' '.github/workflows/hamster-rocq-preflight.yml' '.github/workflows/phase1-int-001-source-architecture.yml' '.github/workflows/phase1-int-001-source-systems.yml' '.github/workflows/phase1-int-001-witness-e2e.yml' '.github/workflows/phase1-int-002-manifest-closure.yml')"
-        test "$(git ls-tree "$restored" -- '.github/workflows/hamster-rocq-preflight.yml')" = "$(printf '100644 blob %s\t%s' 'ca9188eaad1f9d9b188e93918bafe87453d37c57' '.github/workflows/hamster-rocq-preflight.yml')"
-        test "$(git ls-tree "$actual_event_sha" -- '.github/workflows/hamster-rocq-preflight.yml')" = "$(printf '100644 blob %s\t%s' "$(git rev-parse "$actual_event_sha:.github/workflows/hamster-rocq-preflight.yml")" '.github/workflows/hamster-rocq-preflight.yml')"
-        test "$(git ls-tree "$restored" -- '.github/workflows/phase1-int-001-source-architecture.yml')" = "$(printf '100644 blob %s\t%s' '7c4cde6f75929959a2dfde678310abdd6446eebc' '.github/workflows/phase1-int-001-source-architecture.yml')"
-        test "$(git ls-tree "$actual_event_sha" -- '.github/workflows/phase1-int-001-source-architecture.yml')" = "$(printf '100644 blob %s\t%s' '12ac5f21b60d9e28641ca5d0b218b9616453ef62' '.github/workflows/phase1-int-001-source-architecture.yml')"
-        test "$(git ls-tree "$restored" -- '.github/workflows/phase1-int-001-source-systems.yml')" = "$(printf '100644 blob %s\t%s' '958913b532fa7e90b4eefbcbd82437ca084fd04d' '.github/workflows/phase1-int-001-source-systems.yml')"
-        test "$(git ls-tree "$actual_event_sha" -- '.github/workflows/phase1-int-001-source-systems.yml')" = "$(printf '100644 blob %s\t%s' '10c4d3e8604050a7579c242b2682a995f3c417fa' '.github/workflows/phase1-int-001-source-systems.yml')"
-        test "$(git ls-tree "$restored" -- '.github/workflows/phase1-int-001-witness-e2e.yml')" = "$(printf '100644 blob %s\t%s' '053b021488155a941630d3866324ea80b4b84916' '.github/workflows/phase1-int-001-witness-e2e.yml')"
-        test "$(git ls-tree "$actual_event_sha" -- '.github/workflows/phase1-int-001-witness-e2e.yml')" = "$(printf '100644 blob %s\t%s' 'b079eade84489e9a6924f12495bdd69dd01fbbc6' '.github/workflows/phase1-int-001-witness-e2e.yml')"
-        test "$(git ls-tree "$restored" -- '.github/workflows/phase1-int-002-manifest-closure.yml')" = "$(printf '100644 blob %s\t%s' '6faf9b91810cef9521d2fcff328f3edb63ecab26' '.github/workflows/phase1-int-002-manifest-closure.yml')"
-        test "$(git ls-tree "$actual_event_sha" -- '.github/workflows/phase1-int-002-manifest-closure.yml')" = "$(printf '100644 blob %s\t%s' 'be88aa6a25d964b41f35e464f37f844eee212d95' '.github/workflows/phase1-int-002-manifest-closure.yml')"
-        printf 'provider_event_sha=%s\nworkflow_sha=%s\nworkflow_ref=%s\ncarrier_sha=%s\nrestored_candidate_sha=%s\nrun_id=%s\nattempt=%s\n' "$actual_event_sha" "$GITHUB_WORKFLOW_SHA" "$GITHUB_WORKFLOW_REF" "$(git rev-parse HEAD^1)" "$restored" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" | tee "$RUNNER_TEMP/qual-evidence/subject.txt"
-        git show "$actual_event_sha:.github/workflows/hamster-rocq-preflight.yml" > "$RUNNER_TEMP/qual-evidence/hosted-workflow.yml"
-        git checkout --detach "$restored"
-        test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-        test "$(git rev-parse HEAD^{tree})" = '9ada006180642750b01cc1d0f7185985cbdb42f0'
-        git diff --exit-code HEAD
-        # Keep the real event identity in subject.txt. The retained checks use
-        # EXPECTED_HEAD as the local checked-out source identity, not event metadata.
-    - uses: haskell-actions/setup@v2
-      with:
-        ghc-version: 9.6.7
-        cabal-version: 3.18.1.0
-        cabal-update: false
-    - uses: actions/download-artifact@v4
-      with:
-        name: rec02b-exact-regression-kernels-${{ github.run_id }}-${{ github.run_attempt }}
-        path: ${{ runner.temp }}/rec02b-kernels
-    - name: Exact strict native build and nine regression runs
-      shell: bash
-      run: |
-        set -euo pipefail
-        (
-        set -euo pipefail
-        test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-        test "$(ghc --numeric-version)" = 9.6.7
-        (cd "$RUNNER_TEMP/rec02b-kernels" && sha256sum -c SHA256SUMS)
-        bash scripts/ci/cabal-update-retry.sh
-        cabal build all --ghc-options=-Werror
-        tests=(Phase1FSEM01Rec02BProductionMain Phase1FSEM01Rec02ANominalRecordMain
-          Phase1FSEM01Rec01SourceRecordDispositionMain Phase1FSEM01FlatProductMain
-          Phase1INT001SourceArchitectureMain Phase1INT001SourceSystemsMain
-          FSEM05SteveGetSelectedSourceEventMain FSEM06SteveGetSelectedCorePayloadMain
-          P9G3SelectedInputValidatorMain)
-        for test_name in "${tests[@]}"; do
-          cabal exec -- ghc --make -XGHC2021 -Wall -Werror -isrc -itest -i"$RUNNER_TEMP/rec02b-kernels" \
-            -outputdir "$RUNNER_TEMP/rec02b-ghc" "test/$test_name.hs" -o "$RUNNER_TEMP/$test_name"
-          sha256sum "$RUNNER_TEMP/$test_name"
-          "$RUNNER_TEMP/$test_name"
-        done
-        ) 2>&1 | tee "$RUNNER_TEMP/qual-evidence/rec-native.log"
-    - name: Actual Engine private controls
-      shell: bash
-      run: |
-        set -euo pipefail
-        (
-        set -euo pipefail
-        cabal repl lib:phil-core \
-          --repl-options="-Wall -Werror -ignore-dot-ghci -v0" \
-          < test/Phase1FSEM01Rec02BProductionPrivate.ghci 2>&1 | tee "$RUNNER_TEMP/rec02b-private.log"
-        test "$(grep -c '^PASS PRIVATE: ' "$RUNNER_TEMP/rec02b-private.log")" -eq 12
-        grep -Fxq 'REC-02B PRIVATE CONTROLS: 12' "$RUNNER_TEMP/rec02b-private.log"
-        ) 2>&1 | tee "$RUNNER_TEMP/qual-evidence/rec-private.log"
-    - name: Installed API boundaries
-      shell: bash
-      run: |
-        set -euo pipefail
-        (
-        set -euo pipefail
-        dir="$(mktemp -d)"
-        trap 'rm -rf "$dir"' EXIT
-        printf 'module Available (module Phil.Surface.Check) where\nimport Phil.Surface.Check\n' > "$dir/Available.hs"
-        cabal exec -- ghc -i -Wall -Werror -fno-code -package phil-core "$dir/Available.hs"
-        for name in Phil.Surface.GrammarV1.CheckedRecordProjection Phil.Surface.GrammarV1.RecordSourceIdentity Phil.Surface.Check.Engine; do
-          printf 'module Client where\nimport %s\n' "$name" > "$dir/Client.hs"
-          if cabal exec -- ghc -i -Wall -Werror -fno-code -package phil-core "$dir/Client.hs" > "$dir/result" 2>&1; then
-            echo "Unexpected installed access to $name" >&2
-            exit 1
-          fi
-          cat "$dir/result"
-          grep -F "$name" "$dir/result"
-          grep -E 'hidden module|Could not load module' "$dir/result"
-        done
-        ) 2>&1 | tee "$RUNNER_TEMP/qual-evidence/rec-installed-api.log"
-    - name: Record resolved GHC and dependency commitments
-      shell: bash
-      run: |
-        set -euo pipefail
-        out="$RUNNER_TEMP/qual-evidence"
-        ghc --numeric-version | tee "$out/ghc-version.txt"
-        ghc --info > "$out/ghc-info.txt"
-        cabal --version | tee "$out/cabal-version.txt"
-        ghc-pkg dump > "$out/ghc-pkg-dump.txt"
-        sha256sum "$(readlink -f "$(command -v ghc)")" "$(readlink -f "$(command -v cabal)")" > "$out/compiler-binaries.sha256"
-        find "$(ghc --print-libdir)" -type f -print0 | sort -z | xargs -0 -r sha256sum > "$out/ghc-libdir.sha256"
-        if test -f dist-newstyle/cache/plan.json; then cp dist-newstyle/cache/plan.json "$out/cabal-plan.json"; fi
-        cabal path > "$out/cabal-path.txt"
-        if test -d "$HOME/.cabal/packages"; then find "$HOME/.cabal/packages" -type f -print0 | sort -z | xargs -0 -r sha256sum > "$out/cabal-cache.sha256"; fi
-        printf 'ImageOS=%s\nImageVersion=%s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}" > "$out/runner-image.txt"
-      if: always()
-    - name: Seal evidence payload inventory (including partial attempts)
-      if: always()
-      shell: bash
-      run: |
-        set -euo pipefail
-        mkdir -p "$RUNNER_TEMP/qual-evidence"
-        python3 - <<'PY2'
-        from pathlib import Path
-        import os, hashlib, json
-        root = Path(os.environ['RUNNER_TEMP']) / 'qual-evidence'
-        manifest = root / 'payload-manifest.json'
-        rows = []
-        for p in sorted(root.rglob('*')):
-            if p == manifest: continue
-            if p.is_symlink(): raise SystemExit(f'Unexpected symlink in evidence: {p}')
-            if p.is_file():
-                digest = hashlib.sha256()
-                with p.open('rb') as f:
-                    for block in iter(lambda: f.read(1024 * 1024), b''): digest.update(block)
-                rows.append({'path': p.relative_to(root).as_posix(), 'bytes': p.stat().st_size, 'sha256': digest.hexdigest()})
-        manifest.write_text(json.dumps({'run_id':os.environ['GITHUB_RUN_ID'],'attempt':os.environ['GITHUB_RUN_ATTEMPT'],'job':os.environ['GITHUB_JOB'],'payloads':rows},indent=2)+'\n')
-        PY2
-    - name: Retain rocq-rec-native-evidence
-      if: always()
-      uses: actions/upload-artifact@v4
-      with:
-        name: rocq-rec-native-evidence-${{ github.run_id }}-${{ github.run_attempt }}
         path: ${{ runner.temp }}/qual-evidence
         if-no-files-found: error
         include-hidden-files: true
