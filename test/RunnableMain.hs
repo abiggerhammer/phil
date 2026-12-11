@@ -72,6 +72,7 @@ main = do
     , test "closed U32 arithmetic positive range and grouping fixtures" arithPositiveCorpus
     , test "closed U32 arithmetic rejects range, syntax and erased argument fixtures" arithNegativeCorpus
     , test "semicolon alone selects the closed U32 route without admitting canonical Unit" operatorFreeDispatch
+    , test "closed U32 parse guidance preserves accepted syntax and typed refusals" closedParseGuidance
     , test "closed U32 rejects unsupported headers and multiple components" closedHeaderRefusals
     , test "same-result legacy and arithmetic artifacts cannot cross the source route gate" closedSwapRefusals
     , test "closed U32 N02 independently expected trace tag sequence and projection" exactClosedTraceAndProjection
@@ -515,6 +516,42 @@ operatorFreeDispatch =
       [ "let x=1; return x+1;", "let x=1; return (x)+1;"
       , "let x=1; return x // + hidden\n + 1;"
       ]
+
+closedParseGuidance :: Bool
+closedParseGuidance =
+  bothEntriesAdmit closedStageId 4000000000 canonical
+    && bothEntriesAdmit legacyStageId 42 bindingSource
+    && case compileRunnable file canonical of
+      Left _ -> False
+      Right runnable ->
+        all (checkParseRefusal (runnableSystemsArtifact runnable))
+          [ feeProgram "" ""
+          , feeProgram ";" ""
+          , feeProgram "" ";"
+          , arithSource "return 40 + ;"
+          ]
+          && case compileRunnable file (arithSource "return 40 + # 2;") of
+            Left err@(RunnableClosedUIntError (ClosedUIntLexical _)) ->
+              renderRunnableCompileError err == Text.pack (show err)
+            _ -> False
+  where
+    file = "arithmetic.phil"
+    canonical = feeProgram ";" ";"
+    feeProgram letEnd returnEnd = Text.unlines
+      [ "component main provides U32 {"
+      , "    let fee = 400000 * 10000" <> letEnd
+      , "    return fee" <> returnEnd
+      , "}"
+      ]
+    checkParseRefusal artifact source = case compileRunnable file source of
+      Left err@(RunnableClosedUIntError (ClosedUIntParse detail)) ->
+        not (Text.null detail)
+          && renderRunnableCompileError err ==
+            "Closed U32 source could not be parsed (" <> detail
+              <> "). In closed U32 syntax, end every let and the final return with ';'."
+              <> " Semicolon-free legacy syntax still applies to plain scalar bindings and returns, not arithmetic."
+          && verifyRunnableSourceProjection file source artifact == Left err
+      _ -> False
 
 closedHeaderRefusals :: Bool
 closedHeaderRefusals =

@@ -343,6 +343,10 @@ strictLegacyShape component = case requireRunnableHeader component of
 renderRunnableCompileError :: RunnableCompileError -> Text
 renderRunnableCompileError compileError = case compileError of
   RunnableFragmentError detail -> detail
+  RunnableClosedUIntError (ClosedUIntParse detail) ->
+    "Closed U32 source could not be parsed (" <> detail
+      <> "). In closed U32 syntax, end every let and the final return with ';'."
+      <> " Semicolon-free legacy syntax still applies to plain scalar bindings and returns, not arithmetic."
   _ -> Text.pack (show compileError)
 
 runnableSurfaceEnvironment :: RunnableResult -> SurfaceEnvironment
