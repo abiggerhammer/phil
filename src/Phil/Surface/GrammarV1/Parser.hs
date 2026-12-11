@@ -81,15 +81,27 @@ module Phil.Surface.GrammarV1.Parser
   , GrammarV1ProgramItem (..)
   , GrammarV1ProgramDecl (..)
   , parseGrammarV1StructuralSource
+  , grammarV1PrimitivePilotSelected
+  , grammarV1PrimitivePilotCheck
+  , grammarV1PrimitivePilotValidate
   ) where
 
+import Data.Bits (testBit)
+import qualified Data.ByteString as ByteString
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as Text
+import qualified Data.Text.Encoding as TextEncoding
+import Data.Word (Word8)
 import Phil.Surface.GrammarV1.Lexer
 import Phil.Surface.GrammarV1.ReferenceKernelBridge
   ( grammarV1ReferenceAcceptsSourceTokens
   )
+import Phil.Surface.GrammarV1.ReferenceToken
+  ( GrammarV1ReferenceToken (..)
+  , grammarV1ReferenceToken
+  )
+import qualified SurfaceGrammarPrimitiveGenericKindPilotKernel as Pilot
 import Phil.Surface.Syntax
   ( Located (..)
   , SourceSpan (..)
@@ -914,10 +926,98 @@ parseGrammarV1StructuralSource source input = do
   let tokens = grammarV1ParserTokensFromSourceTokens sourceTokens
   (parsed, rest) <- runParser parseSourceFile tokens
   case rest of
-    [] -> Right parsed
+    [] -> grammarV1PrimitivePilotValidate
+      (map (grammarV1ReferenceToken . locatedValue) sourceTokens) parsed
     token : _ -> Left $ GrammarV1SyntaxDiagnostic
       (Just (locatedSpan token))
       ("unexpected trailing token " <> renderToken (locatedValue token))
+
+-- The selected domain is the five complete original reference-token streams.
+-- It is independent of the actual AST and of the extracted checker's result.
+-- Trivia and source spans are deliberately not part of this finite relation.
+grammarV1PrimitivePilotSelected :: [GrammarV1ReferenceToken] -> Bool
+grammarV1PrimitivePilotSelected tokens = case tokens of
+  [ GrammarV1LiteralToken "type"
+    , GrammarV1LexicalToken "IDENTIFIER" "Probe"
+    , GrammarV1LiteralToken "["
+    , GrammarV1LexicalToken "IDENTIFIER" "K"
+    , GrammarV1LiteralToken ":"
+    , GrammarV1LiteralToken kind
+    , GrammarV1LiteralToken "]"
+    , GrammarV1LiteralToken "="
+    , GrammarV1LiteralToken "Unit"
+    , GrammarV1LiteralToken ";"
+    ] -> kind `elem` ["Type", "Nat", "Session", "Message", "Effects"]
+  _ -> False
+
+-- No source-derived AST, no filtering of extra declarations or parameters.
+-- A malformed or nonselected structural carrier cannot pass the checker.
+grammarV1PrimitivePilotCarrier :: GrammarV1SourceFile -> Pilot.PilotCarrier
+grammarV1PrimitivePilotCarrier ast =
+  case (grammarV1ModuleDecl ast, grammarV1ImportDecls ast, grammarV1TopLevelDecls ast) of
+    (Nothing, [], [top]) ->
+      let topLevel = locatedValue top
+      in case (grammarV1Attributes topLevel, locatedValue (grammarV1Declaration topLevel)) of
+        ([], GrammarV1TypeAliasDeclaration alias) ->
+          case (grammarV1TypeAliasGenericParams alias, grammarV1TypeAliasRequirements alias) of
+            ([parameter], []) ->
+              let param = locatedValue parameter
+              in case primitivePilotKind (locatedValue (grammarV1GenericParamKind param)) of
+                Just kind -> Pilot.PilotAlias
+                  (primitivePilotText (locatedValue (grammarV1TypeAliasName alias)))
+                  (primitivePilotText (locatedValue (grammarV1GenericParamName param)))
+                  kind
+                  (locatedValue (grammarV1TypeAliasTarget alias) == GrammarV1UnitType)
+                Nothing -> Pilot.PilotInvalid
+            _ -> Pilot.PilotInvalid
+        _ -> Pilot.PilotInvalid
+    _ -> Pilot.PilotInvalid
+
+primitivePilotKind :: GrammarV1GenericKind -> Maybe Pilot.PilotKind
+primitivePilotKind kind = case kind of
+  GrammarV1TypeKind -> Just Pilot.PilotType
+  GrammarV1NatKind -> Just Pilot.PilotNat
+  GrammarV1SessionKind -> Just Pilot.PilotSession
+  GrammarV1MessageKind -> Just Pilot.PilotMessage
+  GrammarV1EffectsKind -> Just Pilot.PilotEffects
+  GrammarV1ProviderKind _ -> Nothing
+  GrammarV1CallableKind _ -> Nothing
+  GrammarV1BoundaryKind _ -> Nothing
+  GrammarV1ArchitectureKind _ -> Nothing
+
+-- The two separately extracted kernels have distinct nominal carriers.
+-- Use the same explicit UTF-8 byte encoding as the existing reference bridge.
+primitivePilotText :: Text -> Pilot.String
+primitivePilotText =
+  ByteString.foldr (Pilot.String0 . primitivePilotByte) Pilot.EmptyString
+    . TextEncoding.encodeUtf8
+
+primitivePilotByte :: Word8 -> Pilot.Ascii0
+primitivePilotByte byte =
+  Pilot.Ascii (testBit byte 0) (testBit byte 1) (testBit byte 2) (testBit byte 3)
+    (testBit byte 4) (testBit byte 5) (testBit byte 6) (testBit byte 7)
+
+primitivePilotToken :: GrammarV1ReferenceToken -> Pilot.ConcreteToken
+primitivePilotToken token = case token of
+  GrammarV1LiteralToken literal -> Pilot.TLiteral (primitivePilotText literal)
+  GrammarV1LexicalToken cls lexeme ->
+    Pilot.TLexical (primitivePilotText cls) (primitivePilotText lexeme)
+
+grammarV1PrimitivePilotCheck :: [GrammarV1ReferenceToken] -> GrammarV1SourceFile -> Bool
+grammarV1PrimitivePilotCheck tokens ast =
+  Pilot.pilot_check (map primitivePilotToken tokens) (grammarV1PrimitivePilotCarrier ast)
+
+grammarV1PrimitivePilotValidate
+  :: [GrammarV1ReferenceToken]
+  -> GrammarV1SourceFile
+  -> Either GrammarV1ParseDiagnostic GrammarV1SourceFile
+grammarV1PrimitivePilotValidate tokens ast
+  | grammarV1PrimitivePilotSelected tokens =
+      if grammarV1PrimitivePilotCheck tokens ast
+        then Right ast
+        else Left (GrammarV1SyntaxDiagnostic Nothing
+          "primitive generic-kind correspondence check failed")
+  | otherwise = Right ast
 
 parseSourceFile :: Parser GrammarV1SourceFile
 parseSourceFile = do

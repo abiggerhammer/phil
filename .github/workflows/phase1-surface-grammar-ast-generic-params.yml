@@ -10,6 +10,11 @@ on:
       - 'src/Phil/Surface/GrammarV1/Lexer.hs'
       - 'src/SurfaceGrammarRecognizerKernel.hs'
       - 'test/Phase1GrammarV1ReferenceAstGenericParamsMain.hs'
+      - 'test/Phase1GrammarV1PrimitiveGenericKindPilotMain.hs'
+      - 'src/SurfaceGrammarPrimitiveGenericKindPilotKernel.hs'
+      - 'generated/SurfaceGrammarPrimitiveGenericKindPilotKernel.hs'
+      - 'scripts/ci/check-primitive-generic-kind-pilot.sh'
+      - 'phil-core.cabal'
       - 'test/fixtures/phase1-surface/**'
       - 'scripts/check_phase1_surface_corpus.py'
       - '.github/workflows/phase1-surface-grammar-ast-generic-params.yml'
@@ -23,6 +28,11 @@ on:
       - 'src/Phil/Surface/GrammarV1/Lexer.hs'
       - 'src/SurfaceGrammarRecognizerKernel.hs'
       - 'test/Phase1GrammarV1ReferenceAstGenericParamsMain.hs'
+      - 'test/Phase1GrammarV1PrimitiveGenericKindPilotMain.hs'
+      - 'src/SurfaceGrammarPrimitiveGenericKindPilotKernel.hs'
+      - 'generated/SurfaceGrammarPrimitiveGenericKindPilotKernel.hs'
+      - 'scripts/ci/check-primitive-generic-kind-pilot.sh'
+      - 'phil-core.cabal'
       - 'test/fixtures/phase1-surface/**'
       - 'scripts/check_phase1_surface_corpus.py'
       - '.github/workflows/phase1-surface-grammar-ast-generic-params.yml'
@@ -56,3 +66,6 @@ jobs:
         run: |
           python3 scripts/check_phase1_surface_corpus.py --emit-parser-cases \
             | /tmp/phase1-surface-grammar-ast-generic-params
+
+      - name: Strict actual production primitive generic-kind pilot and isolated refusal control
+        run: bash scripts/ci/check-primitive-generic-kind-pilot.sh
