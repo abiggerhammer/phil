@@ -1,0 +1,95 @@
+name: HASKELL-2084 reserved record field diagnostic scratch
+'on':
+  create:
+permissions:
+  contents: read
+concurrency:
+  group: haskell-2084-reserved-field-location-r1
+  cancel-in-progress: false
+jobs:
+  exact-record-diagnostic:
+    if: ${{ github.repository_id == '1341890518' && github.actor_id == '105089' && github.event.sender.id == 105089 && github.event.sender.type == 'User' && github.ref == 'refs/heads/scratch/haskell-2084-reserved-field-location-r1' && github.event_name == 'create' && github.event.ref_type == 'branch' && github.event.ref == 'scratch/haskell-2084-reserved-field-location-r1' && github.run_attempt == '1' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          submodules: false
+      - name: Bind exact source and one-file event carrier
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = abiggerhammer/phil
+          test "$GITHUB_EVENT_NAME" = create
+          test "$GITHUB_REF" = refs/heads/scratch/haskell-2084-reserved-field-location-r1
+          actual="$(git rev-parse HEAD)"
+          test "$actual" = "$GITHUB_SHA"
+          test "$actual" = "$GITHUB_WORKFLOW_SHA"
+          parent="$(git show -s --format=%P HEAD)"
+          test "$parent" = 3ee705bfda150e96e12e148fd801654db98a1949
+          diff="$(git diff-tree --no-commit-id --name-status --no-renames -r HEAD^ HEAD)"
+          test "$diff" = "$(printf 'A\t%s' .github/workflows/haskell-2084-reserved-field-location-r1.yml)"
+          git checkout --detach "$parent"
+          tree="$(git rev-parse HEAD^{tree})"
+          test "$tree" = f7ff40f79d73ea18b27602396aeceb06c97350a2
+          base="$(git show -s --format=%P HEAD)"
+          test "$base" = 85aab1a3764b8665be5358fa19784bed8bb2d31e
+          parser="$(git rev-parse HEAD:src/Phil/Surface/GrammarV1/Parser.hs)"
+          test "$parser" = f4d16f22e1be3c8938fa5fcf5d06129bcd7e6960
+          tests="$(git rev-parse HEAD:test/SurfaceParserMain.hs)"
+          test "$tests" = 97de9bd0a4230b4ac8b71417e870dd5b1a684c0c
+          status="$(git status --porcelain --untracked-files=all)"
+          test -z "$status"
+          printf 'carrier=%s source=%s tree=%s base=%s parser=%s tests=%s\n' "$actual" "$parent" "$tree" "$base" "$parser" "$tests"
+      - name: Install and verify LLVM 18
+        run: bash scripts/ci/setup-llvm18.sh
+      - uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d
+        with:
+          ghc-version: '9.6.7'
+          cabal-version: '3.18.1.0'
+      - name: Exercise record parser diagnostic and existing runnable regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          ghc_version="$(ghc --numeric-version)"
+          cabal_version="$(cabal --numeric-version)"
+          test "$ghc_version" = 9.6.7
+          test "$cabal_version" = 3.18.1.0
+          cabal build exe:philc test:phil-surface-parser-tests test:phil-runnable-tests
+          cabal test test:phil-surface-parser-tests --test-show-details=direct | tee "$RUNNER_TEMP/surface-parser.log"
+          grep -Fxq 'PASS: certified record refusal reports the exact reserved first field' "$RUNNER_TEMP/surface-parser.log"
+          cabal test test:phil-runnable-tests --test-show-details=direct
+      - name: Actual philc emission and LLVM assembly (noninterference only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          philc="$(cabal list-bin exe:philc)"
+          test -x "$philc"
+          work="$(mktemp -d "$RUNNER_TEMP/llvm-smoke.XXXXXXXX")"
+          cat >"$work/closed.phil" <<'PHIL'
+          component main provides U32 {
+              let fee = 400000 * 10000;
+              return fee;
+          }
+          PHIL
+          cat >"$work/legacy.phil" <<'PHIL'
+          component main provides U32 {
+              let answer = 42
+              return answer
+          }
+          PHIL
+          for kind in closed legacy; do
+            "$philc" emit-llvm --target x86_64-unknown-linux-gnu "$work/$kind.phil" >"$work/$kind.ll" 2>"$work/$kind.stderr"
+            test ! -s "$work/$kind.stderr"
+            test -s "$work/$kind.ll"
+            llvm-as-18 "$work/$kind.ll" -o "$work/$kind.bc"
+            test -s "$work/$kind.bc"
+          done
+          grep -Eq '%source_value_fee = add i32 0, (4000000000|-294967296)([[:space:]]|$)' "$work/closed.ll"
+          grep -Fq 'ret i32 %source_value_fee' "$work/closed.ll"
+          grep -Fq '%source_value_answer = add i32 0, 42' "$work/legacy.ll"
+          grep -Fq 'ret i32 %source_value_answer' "$work/legacy.ll"
+          sha256sum "$work"/{closed,legacy}.{ll,bc}
