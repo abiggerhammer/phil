@@ -6,6 +6,10 @@ import Control.Monad (forM, unless)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
 import Paths_phil_core (getDataFileName)
+import Phil.Surface.GrammarV1.Parser
+  ( GrammarV1ParseDiagnostic (..)
+  , parseGrammarV1StructuralSource
+  )
 import Phil.Surface.Parser
   ( ParseDiagnostic
   , parseSurfaceFile
@@ -29,8 +33,31 @@ main = do
     , testPure "parser requires complete input consumption" testTrailingGarbage
     , testPure "unterminated blocks are syntax errors" testUnterminatedBlock
     , testPure "unrepresentable UInt widths reject instead of wrapping" testUIntWidthOverflow
+    , testPure "certified record refusal reports the exact reserved first field" testReservedRecordField
     ]
   unless (and results) exitFailure
+
+testReservedRecordField :: Either String ()
+testReservedRecordField = do
+  let file = "record-field.phil"
+      parse = parseGrammarV1StructuralSource file
+      message = "'protocol' is a keyword and cannot be a record field name"
+      checkSpan input line column offset = case parse input of
+        Left (GrammarV1SyntaxDiagnostic (Just extent) detail)
+          | detail == message
+          , pointMatches (sourceSpanStart extent) file line column offset
+          , pointMatches (sourceSpanEnd extent) file line (column + 8) (offset + 8) -> Right ()
+        other -> Left ("expected exact keyword span and diagnostic, got " ++ show other)
+  checkSpan "record CurveFeeSplit { protocol : U64, platform : U64 }" 1 24 23
+  checkSpan "record R { // field follows\n  protocol: U64 }" 2 3 30
+  checkSpan "record R { protocol // separator follows\n : U64 }" 1 12 11
+  checkSpan "record R { protocol\n : U64 }" 1 12 11
+  case parse "record CurveFeeSplit { protocolFee : U64, platform : U64 }" of
+    Right _ -> Right ()
+    other -> Left ("valid record no longer recognized: " ++ show other)
+  case parse "record R { first U64 }" of
+    Left GrammarV1CertifiedGrammarDiagnostic -> Right ()
+    other -> Left ("unrelated refusal was reclassified: " ++ show other)
 
 testIO :: String -> IO (Either String ()) -> IO Bool
 testIO label action = action >>= report label
