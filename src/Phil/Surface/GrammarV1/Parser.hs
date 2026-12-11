@@ -92,6 +92,7 @@ import Phil.Surface.GrammarV1.ReferenceKernelBridge
   )
 import Phil.Surface.Syntax
   ( Located (..)
+  , SourcePoint (..)
   , SourceSpan (..)
   )
 
@@ -910,7 +911,9 @@ parseGrammarV1StructuralSource source input = do
     Right values -> Right values
   if grammarV1ReferenceAcceptsSourceTokens sourceTokens
     then pure ()
-    else Left GrammarV1CertifiedGrammarDiagnostic
+    else Left $ case plainRecordFirstFieldDiagnostic input sourceTokens of
+      Just diagnostic -> diagnostic
+      Nothing -> GrammarV1CertifiedGrammarDiagnostic
   let tokens = grammarV1ParserTokensFromSourceTokens sourceTokens
   (parsed, rest) <- runParser parseSourceFile tokens
   case rest of
@@ -918,6 +921,35 @@ parseGrammarV1StructuralSource source input = do
     token : _ -> Left $ GrammarV1SyntaxDiagnostic
       (Just (locatedSpan token))
       ("unexpected trailing token " <> renderToken (locatedValue token))
+
+-- This is a rejection-only diagnostic, not a recognizer fallback. A bare
+-- top-level record followed immediately by its first field is enough to
+-- identify this token role; more general certified refusals remain unlocated.
+plainRecordFirstFieldDiagnostic :: Text -> Tokens -> Maybe GrammarV1ParseDiagnostic
+plainRecordFirstFieldDiagnostic input tokens = case tokens of
+  Located _ (GrammarKeyword "record") :
+    Located _ (GrammarIdentifier _) :
+    Located _ (GrammarSymbol "{") :
+    Located tokenSpan (GrammarKeyword keyword) :
+    Located _ (GrammarSymbol ":") : _
+      -- The lexer includes consumed trivia in the token's end position.
+      -- Keywords are single ASCII lexemes: check the spelling in the
+      -- original source before advancing from the exact lexed start.
+      | let start = sourceSpanStart tokenSpan
+            offset = sourcePointOffset start
+            width = Text.length keyword
+      , width > 0
+      , Text.all (\c -> c >= '!' && c <= '~') keyword
+      , offset >= 0
+      , offset + width <= sourcePointOffset (sourceSpanEnd tokenSpan)
+      , Text.take width (Text.drop offset input) == keyword ->
+          let end = start
+                { sourcePointColumn = sourcePointColumn start + width
+                , sourcePointOffset = offset + width
+                }
+          in Just $ GrammarV1SyntaxDiagnostic (Just (SourceSpan start end))
+            ("'" <> keyword <> "' is a keyword and cannot be a record field name")
+  _ -> Nothing
 
 parseSourceFile :: Parser GrammarV1SourceFile
 parseSourceFile = do

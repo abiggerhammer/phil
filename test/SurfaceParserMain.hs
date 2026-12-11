@@ -6,6 +6,7 @@ import Control.Monad (forM, unless)
 import qualified Data.Text as Text
 import qualified Data.Text.IO as TextIO
 import Paths_phil_core (getDataFileName)
+import Phil.Core.Static (DeclarationKey (..), DefinitionRevision (..))
 import Phil.Surface.Parser
   ( ParseDiagnostic
   , parseSurfaceFile
@@ -19,6 +20,12 @@ import Phil.Surface.Syntax
   , SourceSpan (..)
   , SurfaceFile (..)
   )
+import Phil.Verification (AssurancePolicyRevision (..))
+import Phil.Verification.GrammarV1WholeSource
+  ( GrammarV1WholeSourceVerificationError (..)
+  , GrammarV1WholeSourceVerificationSpec (..)
+  , grammarV1WholeSourceVerificationBundle
+  )
 import System.Exit (exitFailure)
 
 main :: IO ()
@@ -29,8 +36,47 @@ main = do
     , testPure "parser requires complete input consumption" testTrailingGarbage
     , testPure "unterminated blocks are syntax errors" testUnterminatedBlock
     , testPure "unrepresentable UInt widths reject instead of wrapping" testUIntWidthOverflow
+    , testPure "certified record refusal reports the exact reserved first field" testReservedRecordField
     ]
   unless (and results) exitFailure
+
+testReservedRecordField :: Either String ()
+testReservedRecordField = do
+  let file = "record-field.phil"
+      parse input = grammarV1WholeSourceVerificationBundle GrammarV1WholeSourceVerificationSpec
+        { wholeSourcePrimaryLabel = file
+        , wholeSourcePrimaryText = input
+        , wholeSourceSupplementalUnits = []
+        , wholeSourceArchitectureKey = DeclarationKey "test/unused-architecture"
+        , wholeSourceArchitectureRevision = DefinitionRevision "test/unused-revision"
+        , wholeSourceProgramKey = DeclarationKey "test/unused-program"
+        , wholeSourcePolicyRevision = AssurancePolicyRevision "test/unused-policy"
+        }
+      message = "'protocol' is a keyword and cannot be a record field name" :: Text.Text
+      checkSpan input line column offset =
+        let span' = SourceSpan
+              (SourcePoint file line column offset)
+              (SourcePoint file line (column + 8) (offset + 8))
+            expected = "GrammarV1SyntaxDiagnostic (Just (" ++ show span' ++ ")) " ++ show message
+        in case parse input of
+          Left (WholeSourcePrimaryParseError diagnostic)
+            | show diagnostic == expected -> Right ()
+          Left other -> Left ("expected exact keyword span and diagnostic, got " ++ show other)
+          Right _ -> Left "unexpected verification success for reserved field"
+  checkSpan "record CurveFeeSplit { protocol : U64, platform : U64 }" 1 24 23
+  checkSpan "record R { // field follows\n  protocol: U64 }" 2 3 30
+  checkSpan "record R { protocol // separator follows\n : U64 }" 1 12 11
+  checkSpan "record R { protocol\n : U64 }" 1 12 11
+  case parse "record CurveFeeSplit { protocolFee : U64, platform : U64 }" of
+    -- A record-only source reaches architecture selection only after parsing.
+    Left (WholeSourceArchitectureCountMismatch 0) -> Right ()
+    Left other -> Left ("valid record did not reach architecture selection: " ++ show other)
+    Right _ -> Left "unexpected verification success for record-only source"
+  case parse "record R { first U64 }" of
+    Left (WholeSourcePrimaryParseError diagnostic)
+      | show diagnostic == "GrammarV1CertifiedGrammarDiagnostic" -> Right ()
+    Left other -> Left ("unrelated refusal was reclassified: " ++ show other)
+    Right _ -> Left "unexpected verification success for malformed record"
 
 testIO :: String -> IO (Either String ()) -> IO Bool
 testIO label action = action >>= report label
