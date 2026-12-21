@@ -143,7 +143,7 @@ phase0ControlCodecProofCertification llvmProof runtimeTest = do
         , ("runtime_test_certificate", unDigest runtimeTestDigest)
         , ("runtime_test_revision", unRevisionId runtimeRevisionId)
         , ("proof_assistant", "Rocq")
-        , ("rocq_version", "9.2.0")
+        , ("rocq_version", "9.2.1")
         , ("certificate_profile", "proof-assistant-theorem/v1")
         , ("function_bodies", "byte-structurally equal to storage-failure-detail-v1 predecessor IR")
         , ("strengthenings", "exactly equal to storage-failure-detail-v1 predecessor")
@@ -186,7 +186,7 @@ phase0ControlCodecProofCertification llvmProof runtimeTest = do
             , "runtime-abi-profile:" <> llvmRuntimeABIProfile moduleValue
             , "compilation-profile:" <> sourceCompilationProfile
             , "source-successor:storage-failure-detail-v1"
-            , "rocq:9.2.0"
+            , "rocq:9.2.1"
             , "runtime-test:PHIL-RUNTIME-CONTROL-CODEC-001"
             ]
         , revisionAcceptanceRule = AcceptEntry TranslationValidated (EvidenceRole "translation_validated")

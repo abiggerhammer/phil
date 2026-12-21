@@ -1,0 +1,7 @@
+{
+  "schema": "phil.amr.production-bridge/v1",
+  "enabled": false,
+  "lanes": {},
+  "legacy_subjects": [],
+  "ruleset_revisions": []
+}

@@ -78,12 +78,12 @@ data RocqCertificationError
   deriving (Eq, Show)
 
 checkerProfile :: Text
-checkerProfile = "rocq/9.2.0 externally checked; trusted-packaging/proof-assistant-theorem/v1"
+checkerProfile = "rocq/9.2.1 externally checked; trusted-packaging/proof-assistant-theorem/v1"
 
 certificationValidity :: ValidityScope
 certificationValidity = ValidityScope (Map.fromList
   [ ("proof_assistant", "Rocq")
-  , ("rocq_version", "9.2.0")
+  , ("rocq_version", "9.2.1")
   , ("certificate_profile", "proof-assistant-theorem/v1")
   ])
 
@@ -202,7 +202,7 @@ specRevision spec = provisional { revisionId = deriveRevisionId provisional }
       , revisionRequiredAt = "certification"
       , revisionRepresentation = rocqSpecRepresentation spec
       , revisionSubjectIds = rocqSpecSubjects spec
-      , revisionContextIds = ["rocq/9.2.0", "proof-assistant-theorem/v1"]
+      , revisionContextIds = ["rocq/9.2.1", "proof-assistant-theorem/v1"]
       , revisionAcceptanceRule =
           AcceptEntry ProofAssistantTheorem (EvidenceRole "establishes")
       , revisionGeneratedFrom = []
@@ -249,7 +249,7 @@ specEvidence spec revision certificate artifact = provisional
       , evidenceObligationRevision = revisionId revision
       , evidenceAssuranceKind = ProofAssistantTheorem
       , evidenceRole = EvidenceRole "establishes"
-      , evidenceProducer = "trusted externally checked Rocq 9.2.0 inputs"
+      , evidenceProducer = "trusted externally checked Rocq 9.2.1 inputs"
       , evidenceChecker = "Phil trusted packaging boundary; successful Rocq checking is an explicit caller precondition"
       , evidenceArtifact = Just artifact
       , evidenceInputDigests =
@@ -266,7 +266,7 @@ specEvidence spec revision certificate artifact = provisional
       , evidenceCostRefs = []
       }
 
--- | Package proof bytes that a trusted caller has already checked with Rocq.
+-- | Package proof bytes that a trusted caller has already checked with Rocq 9.2.1.
 --
 -- This function deliberately does not run or authenticate Rocq. Calling it is
 -- an explicit trust assertion, suitable for compile-before-package workflows
@@ -314,7 +314,7 @@ packageTrustedRocqProof spec sourceBytes compiledBytes = do
         , manifestPhilCoreDigest = coreDigest
         , manifestImplementationDigest = artifactDigest certArtifact
         , manifestTarget = "rocq-proof/" <> obligationText
-        , manifestCompilationProfile = "rocq-9.2.0/proof-assistant-theorem/v1"
+        , manifestCompilationProfile = "rocq-9.2.1/proof-assistant-theorem/v1"
         , manifestObligationRevisions = Set.singleton (revisionId revision)
         , manifestCertificationScope = Set.singleton (revisionId revision)
         , manifestEvidenceEntries = Set.singleton (evidenceEntryId evidence)

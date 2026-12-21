@@ -134,7 +134,7 @@ phase0StorageProofCertification
         , ("failure_upload_id_provider_rule", "conforming provider returns null on failure; external ABI/runtime conformance, not theorem premise")
         , ("predecessor_certification", unDigest (artifactDigest predecessorArtifact))
         , ("proof_assistant", "Rocq")
-        , ("rocq_version", "9.2.0")
+        , ("rocq_version", "9.2.1")
         , ("certificate_profile", "proof-assistant-theorem/v1")
         , ("external_llvm_gate", "canonical target text must be accepted by LLVM 18 in CI")
         , ("external_runtime_abi_gate", "provider signature and failure/null convention conformance must pass independently in CI")
@@ -171,7 +171,7 @@ phase0StorageProofCertification
             , "layout:" <> llvmDataLayout moduleValue
             , "runtime-abi-profile:" <> llvmRuntimeABIProfile moduleValue
             , "compilation-profile:" <> sourceCompilationProfile
-            , "rocq:9.2.0"
+            , "rocq:9.2.1"
             ]
         , revisionAcceptanceRule = AcceptEntry
             TranslationValidated

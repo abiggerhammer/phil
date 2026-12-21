@@ -171,7 +171,7 @@ phase0BeginPolicyChoiceProofCertification systemsProof llvmProof predecessor = d
         , ("systems_lowering_ledger_root", unDigest systemsLoweringRoot)
         , ("predecessor_certification", unDigest (artifactDigest predecessorArtifact))
         , ("proof_assistant", "Rocq")
-        , ("rocq_version", "9.2.0")
+        , ("rocq_version", "9.2.1")
         , ("certificate_profile", "proof-assistant-theorem/v1")
         , ("policy_context", "explicit UploadServer ptr parameter")
         , ("begin_record", "exact recognized Begin ptr")
@@ -221,7 +221,7 @@ phase0BeginPolicyChoiceProofCertification systemsProof llvmProof predecessor = d
             , "layout:" <> llvmDataLayout moduleValue
             , "runtime-abi-profile:" <> llvmRuntimeABIProfile moduleValue
             , "compilation-profile:" <> sourceCompilationProfile
-            , "rocq:9.2.0"
+            , "rocq:9.2.1"
             ]
         , revisionAcceptanceRule = AcceptEntry TranslationValidated (EvidenceRole "translation_validated")
         , revisionGeneratedFrom = Set.toAscList semanticRevisionIds

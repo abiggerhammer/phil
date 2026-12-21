@@ -59,7 +59,7 @@ jobs:
     needs: derive-exact-grammar
     runs-on: ubuntu-latest
     container:
-      image: rocq/rocq-prover:9.2.0
+      image: rocq/rocq-prover:9.2.1@sha256:be269adac88f30f06a43a7a0271c4fac5c0f2a5f7df8afd33e350209e7361ac5
       options: --user root
     steps:
       - uses: actions/checkout@v4
@@ -109,7 +109,7 @@ jobs:
             > surface-grammar-revision-proof/PHIL-SURFACE-REV-001.proof.sha256
           {
             echo 'obligation=PHIL-SURFACE-REV-001'
-            echo 'evidence=Rocq-9.2.0-machine-refinement-staging'
+            echo 'evidence=Rocq-9.2.1-machine-refinement-staging'
             cat surface-grammar-revision-proof/PHIL-SURFACE-REV-001.proof.sha256
           } > surface-grammar-revision-proof/PHIL-SURFACE-REV-001.proof-certificate.txt
           cat surface-grammar-revision-proof/PHIL-SURFACE-REV-001.proof-certificate.txt

@@ -94,7 +94,7 @@ phase0RecognizedRecordProofCertification systemsProof abiProof symbolProof = do
         , ("runtime_symbol_identity", "physical primitive/signature")
         , ("exact_receive_dependency", "Begin.length:i64 -> receive_exact_u64(i64)")
         , ("proof_assistant", "Rocq")
-        , ("rocq_version", "9.2.0")
+        , ("rocq_version", "9.2.1")
         , ("certificate_profile", "proof-assistant-theorem/v1")
         , ("external_llvm_gate", "canonical target text must be accepted by an LLVM 18 assembler in CI")
         ]
@@ -128,7 +128,7 @@ phase0RecognizedRecordProofCertification systemsProof abiProof symbolProof = do
             , "layout:" <> llvmDataLayout moduleValue
             , "runtime-abi-profile:" <> llvmRuntimeABIProfile moduleValue
             , "compilation-profile:" <> sourceCompilationProfile
-            , "rocq:9.2.0"
+            , "rocq:9.2.1"
             ]
         , revisionAcceptanceRule = AcceptEntry
             TranslationValidated

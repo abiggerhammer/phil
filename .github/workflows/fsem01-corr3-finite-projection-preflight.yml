@@ -61,7 +61,7 @@ jobs:
     name: Rocq exact finite-source-cut lifting of conditional join/loop results
     runs-on: ubuntu-24.04
     container:
-      image: rocq/rocq-prover:9.2.0
+      image: rocq/rocq-prover:9.2.1@sha256:be269adac88f30f06a43a7a0271c4fac5c0f2a5f7df8afd33e350209e7361ac5
       options: --user root
     steps:
       - uses: actions/checkout@v4

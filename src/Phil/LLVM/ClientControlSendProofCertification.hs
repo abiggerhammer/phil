@@ -136,7 +136,7 @@ phase0ClientControlSendProofCertification llvmProof = do
         , ("predecessor_cert013", unDigest (artifactDigest proofBoundCert013))
         , ("proof_certificate", unDigest proofDigest)
         , ("proof_assistant", "Rocq")
-        , ("rocq_version", "9.2.0")
+        , ("rocq_version", "9.2.1")
         , ("certificate_profile", "proof-assistant-theorem/v1")
         , ("supported_versions_identity", "same explicit handle used by Hello send and version refinement")
         , ("payload_relation", "client.payload -> client.payload.owner; borrowed view erased without copy")
@@ -177,7 +177,7 @@ phase0ClientControlSendProofCertification llvmProof = do
             , "runtime-abi-profile:" <> llvmRuntimeABIProfile moduleValue
             , "compilation-profile:" <> sourceCompilationProfile
             , "source-successor:client-outbound-semantics-v1"
-            , "rocq:9.2.0"
+            , "rocq:9.2.1"
             ]
         , revisionAcceptanceRule = AcceptEntry TranslationValidated (EvidenceRole "translation_validated")
         , revisionGeneratedFrom = [proofRevisionId]

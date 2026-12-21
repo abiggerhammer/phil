@@ -447,7 +447,7 @@ phase0FinalResponseReceiveProofCertification
         , ("rejected_wire", "0x00 || 0x01; runtime evidence only")
         , ("malformed_response", "provider must not return normally; no generated malformed CFG edge")
         , ("proof_assistant", "Rocq")
-        , ("rocq_version", "9.2.0")
+        , ("rocq_version", "9.2.1")
         , ("certificate_profile", "proof-assistant-theorem/v1")
         , ("external_llvm_gate", "canonical target text must be accepted by LLVM 18 in CI")
         , ("external_runtime_abi_gate", "provider signature conformance must pass independently in CI")
@@ -487,7 +487,7 @@ phase0FinalResponseReceiveProofCertification
             , "layout:" <> llvmDataLayout moduleValue
             , "runtime-abi-profile:" <> llvmRuntimeABIProfile moduleValue
             , "compilation-profile:" <> sourceCompilationProfile
-            , "rocq:9.2.0"
+            , "rocq:9.2.1"
             ]
         , revisionAcceptanceRule = AcceptEntry
             TranslationValidated

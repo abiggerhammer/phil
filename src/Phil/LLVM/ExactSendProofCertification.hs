@@ -372,7 +372,7 @@ phase0ExactSendProofCertification systemsProof llvmProof predecessor = do
         , ("systems_lowering_ledger_root", unDigest systemsLoweringRoot)
         , ("predecessor_certification", unDigest (artifactDigest predecessorArtifact))
         , ("proof_assistant", "Rocq")
-        , ("rocq_version", "9.2.0")
+        , ("rocq_version", "9.2.1")
         , ("certificate_profile", "proof-assistant-theorem/v1")
         , ("client_transport", "exact source client.transport -> explicit ptr")
         , ("client_payload_source", "client.payload : OwnedBuffer")
@@ -420,7 +420,7 @@ phase0ExactSendProofCertification systemsProof llvmProof predecessor = do
             , "runtime-abi-profile:" <> llvmRuntimeABIProfile moduleValue
             , "compilation-profile:" <> sourceCompilationProfile
             , "source-successor:client-outbound-v1"
-            , "rocq:9.2.0"
+            , "rocq:9.2.1"
             ]
         , revisionAcceptanceRule = AcceptEntry TranslationValidated (EvidenceRole "translation_validated")
         , revisionGeneratedFrom = Set.toAscList semanticRevisionIds
