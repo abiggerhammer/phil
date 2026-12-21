@@ -120,7 +120,7 @@ phase0VersionSessionChoiceProofBoundCertification
         , ("wire_version", "0x01 followed by UInt16 big-endian")
         , ("outer_framing", "not defined by version-session-choice-v1")
         , ("proof_assistant", "Rocq")
-        , ("rocq_version", "9.2.0")
+        , ("rocq_version", "9.2.1")
         , ("certificate_profile", "proof-assistant-theorem/v1")
         , ("external_provider_choose_gate", "selected membership/disjointness semantics checked independently")
         , ("external_transport_offered_set_gate", "provider must bind exact prior-Hello offered set per transport")
@@ -161,7 +161,7 @@ phase0VersionSessionChoiceProofBoundCertification
             , "layout:" <> llvmDataLayout moduleValue
             , "runtime-abi-profile:" <> llvmRuntimeABIProfile moduleValue
             , "compilation-profile:" <> sourceCompilationProfile
-            , "rocq:9.2.0"
+            , "rocq:9.2.1"
             ]
         , revisionAcceptanceRule = AcceptEntry
             TranslationValidated

@@ -133,7 +133,7 @@ phase0StorageFailureDetailProofCertification llvmProof = do
         , ("predecessor_cert015", unDigest (artifactDigest proofBoundCert015))
         , ("proof_certificate", unDigest proofDigest)
         , ("proof_assistant", "Rocq")
-        , ("rocq_version", "9.2.0")
+        , ("rocq_version", "9.2.1")
         , ("certificate_profile", "proof-assistant-theorem/v1")
         , ("store_identity", "exact payload owner + UploadId output + StorageError output")
         , ("slot_initialization", "compiler writes null to both output slots before provider call")
@@ -175,7 +175,7 @@ phase0StorageFailureDetailProofCertification llvmProof = do
             , "runtime-abi-profile:" <> llvmRuntimeABIProfile moduleValue
             , "compilation-profile:" <> sourceCompilationProfile
             , "source-successor:storage-failure-detail-v1"
-            , "rocq:9.2.0"
+            , "rocq:9.2.1"
             ]
         , revisionAcceptanceRule = AcceptEntry TranslationValidated (EvidenceRole "translation_validated")
         , revisionGeneratedFrom = [proofRevisionId]

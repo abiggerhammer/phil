@@ -34,7 +34,7 @@ jobs:
   rocq-checked-binding-mode-proof:
     runs-on: ubuntu-latest
     container:
-      image: rocq/rocq-prover:9.2.0
+      image: rocq/rocq-prover:9.2.1@sha256:be269adac88f30f06a43a7a0271c4fac5c0f2a5f7df8afd33e350209e7361ac5
       options: --user root
     steps:
       - uses: actions/checkout@v4
@@ -77,7 +77,7 @@ jobs:
             > checked-binding-mode-proof/PHIL-RES-BIND-MODE-001.proof.sha256
           {
             echo 'obligation=PHIL-RES-BIND-MODE-001'
-            echo 'evidence=Rocq-9.2.0+extraction'
+            echo 'evidence=Rocq-9.2.1+extraction'
             echo 'claim=successful owning binding requires exact checked type and checked mode before exact Context zone placement; mode mismatch cannot reclassify; origin cannot reclassify'
             echo 'residual=checked type-to-mode derivation, Haskell/Rocq representation correspondence, Eq/Map implementation, extraction/toolchain, and production kernel binding remain explicit boundaries'
             cat checked-binding-mode-proof/PHIL-RES-BIND-MODE-001.proof.sha256
