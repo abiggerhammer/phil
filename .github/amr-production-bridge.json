@@ -33,11 +33,11 @@
       ]
     },
     "impl-audit": {
-      "intake_enabled": false,
-      "source_repository": null,
-      "source_owner": null,
-      "source_repository_id": null,
-      "source_owner_id": null,
+      "intake_enabled": true,
+      "source_repository": "phil-workers/impl-audit",
+      "source_owner": "phil-workers",
+      "source_repository_id": 1506378754,
+      "source_owner_id": 372075765,
       "allowed_paths": [
         "src",
         "test",
