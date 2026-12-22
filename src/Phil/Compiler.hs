@@ -343,6 +343,8 @@ strictLegacyShape component = case requireRunnableHeader component of
 renderRunnableCompileError :: RunnableCompileError -> Text
 renderRunnableCompileError compileError = case compileError of
   RunnableFragmentError detail -> detail
+  RunnableClosedUIntError (ClosedUIntParse detail) ->
+    "Closed U32 source could not be parsed (" <> detail <> ")."
   _ -> Text.pack (show compileError)
 
 runnableSurfaceEnvironment :: RunnableResult -> SurfaceEnvironment

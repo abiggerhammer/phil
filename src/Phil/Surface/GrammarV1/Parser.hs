@@ -92,6 +92,7 @@ import Phil.Surface.GrammarV1.ReferenceKernelBridge
   )
 import Phil.Surface.Syntax
   ( Located (..)
+  , SourcePoint (..)
   , SourceSpan (..)
   )
 
@@ -910,7 +911,9 @@ parseGrammarV1StructuralSource source input = do
     Right values -> Right values
   if grammarV1ReferenceAcceptsSourceTokens sourceTokens
     then pure ()
-    else Left GrammarV1CertifiedGrammarDiagnostic
+    else Left $ case plainSourceRejectionDiagnostic input sourceTokens of
+      Just diagnostic -> diagnostic
+      Nothing -> GrammarV1CertifiedGrammarDiagnostic
   let tokens = grammarV1ParserTokensFromSourceTokens sourceTokens
   (parsed, rest) <- runParser parseSourceFile tokens
   case rest of
@@ -918,6 +921,131 @@ parseGrammarV1StructuralSource source input = do
     token : _ -> Left $ GrammarV1SyntaxDiagnostic
       (Just (locatedSpan token))
       ("unexpected trailing token " <> renderToken (locatedValue token))
+
+-- Rejection-only, on original lexed tokens. These deliberately finite roles
+-- are not a recognizer fallback and do not enter the production parser.
+plainSourceRejectionDiagnostic :: Text -> Tokens -> Maybe GrammarV1ParseDiagnostic
+plainSourceRejectionDiagnostic input tokens = case tokens of
+  Located _ (GrammarKeyword "record") :
+    Located _ (GrammarIdentifier _) :
+    open@(Located _ (GrammarSymbol "{")) : rest ->
+      case rest of
+        [] -> missingRecordClose open
+        _ -> recordFields rest
+  Located _ (GrammarKeyword "callable") :
+    Located _ (GrammarIdentifier _) :
+    Located _ (GrammarSymbol "(") :
+    Located span' (GrammarKeyword keyword) :
+    Located _ (GrammarSymbol ":") : _ ->
+      reservedName span' keyword "parameter name"
+  Located _ (GrammarKeyword "fn") :
+    Located _ (GrammarIdentifier _) :
+    Located _ (GrammarSymbol "(") :
+    Located _ (GrammarIdentifier _) :
+    Located _ (GrammarSymbol ":") :
+    Located _ (GrammarUIntType _) :
+    Located _ (GrammarSymbol ")") :
+    Located _ (GrammarSymbol "->") :
+    Located _ (GrammarUIntType _) :
+    Located _ (GrammarKeyword "satisfies") :
+    Located _ (GrammarIdentifier _) :
+    Located _ (GrammarSymbol "{") : rest -> localName rest
+  Located _ (GrammarKeyword "component") :
+    Located _ (GrammarIdentifier "main") :
+    Located _ (GrammarKeyword "provides") :
+    Located _ (GrammarUIntType "U32") :
+    Located _ (GrammarSymbol "{") : rest ->
+      case localName rest of
+        Just diagnostic -> Just diagnostic
+        Nothing -> do
+          span' <- plainClosedMissingTerminator rest
+          pure $ GrammarV1SyntaxDiagnostic (Just span')
+            ("In closed U32 syntax, end every let and the final return with ';'."
+              <> " Semicolon-free legacy syntax still applies to plain scalar bindings and returns, not arithmetic.")
+  _ -> Nothing
+  where
+    recordFields (Located span' (GrammarKeyword keyword) :
+        Located _ (GrammarSymbol ":") : _) =
+      reservedName span' keyword "record field name"
+    recordFields (Located _ (GrammarIdentifier _) :
+        Located _ (GrammarSymbol ":") :
+        ty@(Located _ (GrammarUIntType _)) : rest) = case rest of
+      [] -> missingRecordClose ty
+      Located _ (GrammarSymbol ",") : more -> recordFields more
+      _ -> Nothing
+    recordFields _ = Nothing
+    localName (Located _ (GrammarKeyword "let") :
+        Located span' (GrammarKeyword keyword) :
+        Located _ (GrammarSymbol "=") : _) =
+      reservedName span' keyword "local binding name"
+    localName _ = Nothing
+    missingRecordClose token =
+      let end = sourceSpanEnd (locatedSpan token)
+      in if sourcePointOffset end == Text.length input
+        then Just $ GrammarV1SyntaxDiagnostic (Just (SourceSpan end end))
+          "expected '}' to close record at end of input"
+        else Nothing
+    reservedName tokenSpan keyword role
+      -- Token ends include consumed trivia. Check the original spelling.
+      | let start = sourceSpanStart tokenSpan
+            offset = sourcePointOffset start
+            width = Text.length keyword
+      , width > 0
+      , Text.all (\c -> c >= '!' && c <= '~') keyword
+      , offset >= 0
+      , offset + width <= sourcePointOffset (sourceSpanEnd tokenSpan)
+      , Text.take width (Text.drop offset input) == keyword =
+          let end = start
+                { sourcePointColumn = sourcePointColumn start + width
+                , sourcePointOffset = offset + width
+                }
+          in Just $ GrammarV1SyntaxDiagnostic (Just (SourceSpan start end))
+            ("'" <> keyword <> "' is a keyword and cannot be a " <> role)
+      | otherwise = Nothing
+
+-- Only diagnose a missing terminator in a complete, bare sequence of simple
+-- closed-U32 lets and one final return. Malformed expressions, reserved
+-- names, extra tokens and correctly terminated sequences do not get a hint.
+plainClosedMissingTerminator :: Tokens -> Maybe SourceSpan
+plainClosedMissingTerminator tokens
+  | any closedMarker tokens = statements Nothing tokens
+  | otherwise = Nothing
+  where
+    closedMarker (Located _ (GrammarSymbol symbol)) = elem symbol ["+", "-", "*", ";"]
+    closedMarker _ = False
+    statements missing (Located _ (GrammarKeyword "let") :
+        Located _ (GrammarIdentifier _) :
+        Located _ (GrammarSymbol "=") : body) = do
+      rest <- simpleExpression body
+      case rest of
+        Located _ (GrammarSymbol ";") : more -> statements missing more
+        next@(Located _ (GrammarKeyword keyword)) : _
+          | keyword == "let" || keyword == "return" ->
+              statements (firstMissing missing next) rest
+        _ -> Nothing
+    statements missing (Located _ (GrammarKeyword "return") : body) = do
+      rest <- simpleExpression body
+      case rest of
+        [Located _ (GrammarSymbol ";"), Located _ (GrammarSymbol "}")] -> missing
+        [close@(Located _ (GrammarSymbol "}"))] -> firstMissing missing close
+        _ -> Nothing
+    statements _ _ = Nothing
+    firstMissing (Just span') _ = Just span'
+    firstMissing Nothing token =
+      let start = sourceSpanStart (locatedSpan token)
+      in Just (SourceSpan start start)
+    simpleExpression body = atom body >>= operators
+    operators (Located _ (GrammarSymbol op) : rest)
+      | elem op ["+", "-", "*"] = atom rest >>= operators
+    operators rest = Just rest
+    atom (Located _ (GrammarIdentifier _) : rest) = Just rest
+    atom (Located _ (GrammarDecimalInteger _) : rest) = Just rest
+    atom (Located _ (GrammarSymbol "(") : rest) = do
+      tailTokens <- simpleExpression rest
+      case tailTokens of
+        Located _ (GrammarSymbol ")") : more -> Just more
+        _ -> Nothing
+    atom _ = Nothing
 
 parseSourceFile :: Parser GrammarV1SourceFile
 parseSourceFile = do
