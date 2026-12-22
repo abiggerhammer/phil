@@ -1,0 +1,57 @@
+name: Phil ATC to AMR production bridge
+on:
+  schedule:
+    - cron: '2,17,32,47 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+  actions: read
+concurrency:
+  group: mhb-atc-admission-global
+  cancel-in-progress: false
+  queue: max
+jobs:
+  bridge:
+    if: >-
+      github.repository == 'abiggerhammer/phil' &&
+      github.ref == 'refs/heads/main' &&
+      vars.MHB_AMR_PRODUCTION_BRIDGE_ENABLED == 'true' &&
+      vars.MHB_ATC_AUTO_ADMIT_ENABLED == 'true' &&
+      vars.MHB_ATC_IMMUTABLE_HEADS_ENABLED == 'true' &&
+      vars.MHB_ATC_WORKER_BROKER_ENABLED != 'true' &&
+      vars.MHB_ATC_PHASE2_STAGE_BRIDGE_ENABLED != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment: atc-worker-broker
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate bridge contracts offline
+        run: python3 -I -B scripts/test_mhb_amr_bridge.py
+      - name: Plan from protected main, without the App credential
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAIN_SHA: ${{ github.sha }}
+        run: python3 -I scripts/mhb_amr_bridge.py plan
+      - name: Mint repository-only worker token
+        if: steps.plan.outputs.action == 'publish'
+        id: worker
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510
+        with:
+          client-id: ${{ vars.MHB_ATC_WORKER_APP_CLIENT_ID }}
+          private-key: ${{ secrets.MHB_ATC_WORKER_APP_PRIVATE_KEY }}
+          permission-contents: write
+      - name: Revalidate and create exactly one ref
+        if: steps.plan.outputs.action == 'publish'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAIN_SHA: ${{ github.sha }}
+          WORKER_TOKEN: ${{ steps.worker.outputs.token }}
+          WORKER_SLUG: ${{ steps.worker.outputs.app-slug }}
+        run: python3 -I scripts/mhb_amr_bridge.py publish

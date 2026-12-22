@@ -43,7 +43,7 @@ jobs:
   rocq-runtime-carrier-proof:
     runs-on: ubuntu-latest
     container:
-      image: rocq/rocq-prover:9.2.0
+      image: rocq/rocq-prover:9.2.1@sha256:be269adac88f30f06a43a7a0271c4fac5c0f2a5f7df8afd33e350209e7361ac5
       options: --user root
     steps:
       - uses: actions/checkout@v4
@@ -91,7 +91,7 @@ jobs:
             > runtime-carrier-proof/PHIL-ASSURE-CARRIER-001.implementation.sha256
           {
             echo 'obligation=PHIL-ASSURE-CARRIER-001'
-            echo 'evidence=Rocq-9.2.0+extraction'
+            echo 'evidence=Rocq-9.2.1+extraction'
             cat runtime-carrier-proof/PHIL-ASSURE-CARRIER-001.implementation.sha256
           } > runtime-carrier-proof/PHIL-ASSURE-CARRIER-001.implementation-certificate.txt
           cat runtime-carrier-proof/PHIL-ASSURE-CARRIER-001.implementation-certificate.txt

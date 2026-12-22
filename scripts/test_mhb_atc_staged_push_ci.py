@@ -28,6 +28,16 @@ UNBOUNDED_LEGACY = {
 }
 
 
+# The original exact list remains recognized by the historical W3 validator.
+# The production list adds only the two reviewed transport namespaces.
+W3_EXCLUSIONS = ["hamster/staged/**", "hamster/admitted/w3-*"]
+AMR_EXCLUSIONS = W3_EXCLUSIONS + ["hamster/admitted/atc-*", "hamster/merge/**"]
+
+
+def reviewed_exclusions(branches):
+    return branches in (W3_EXCLUSIONS, AMR_EXCLUSIONS)
+
+
 # This dependency is pinned by the read-only ATC replay job. BaseLoader
 # preserves the literal YAML key "on" (SafeLoader's YAML 1.1 boolean coercion
 # would silently erase the GitHub Actions event key).
@@ -144,10 +154,8 @@ def excludes_staged_push(source: str) -> bool:
         return all(branch_pattern_disjoint_from_staged(p)
                    for p in props["branches"])
     if set(props) == {"branches-ignore"}:
-        # Exactly two reviewed exclusions: staged untrusted code and
-        # protected W3 disposable publisher canary/seed leaves.
-        return props["branches-ignore"] == [
-            "hamster/staged/**", "hamster/admitted/w3-*"]
+        # Exact reviewed alternatives only; no arbitrary extra glob.
+        return reviewed_exclusions(props["branches-ignore"])
     return False
 
 
@@ -170,9 +178,8 @@ def excludes_w3_disposable_push(source: str) -> bool:
         return all(branch_pattern_disjoint_from_w3(p)
                    for p in props["branches"])
     if set(props) == {"branches-ignore"}:
-        # Negation/extra globs are not in the reviewed allowlist.
-        return props["branches-ignore"] == [
-            "hamster/staged/**", "hamster/admitted/w3-*"]
+        # Negation/extra globs are not in either reviewed list.
+        return reviewed_exclusions(props["branches-ignore"])
     return False
 
 
@@ -240,23 +247,43 @@ class StagedPushIsolationTests(unittest.TestCase):
             source = path.read_text()
             props = push_properties(source)
             with self.subTest(workflow=name):
-                self.assertEqual(props, {"branches-ignore": [
-                    "hamster/staged/**", "hamster/admitted/w3-*"]})
+                self.assertEqual(props, {"branches-ignore": AMR_EXCLUSIONS})
                 self.assertIn("  pull_request:", source)
-                self.assertTrue(fnmatch.fnmatchcase(STAGED, props["branches-ignore"][0]))
-                self.assertTrue(fnmatch.fnmatchcase(
+                for branch, pattern in zip((
+                    STAGED,
                     "hamster/admitted/w3-d1e2f3a4b5c6-seed",
-                    props["branches-ignore"][1]))
-                self.assertFalse(fnmatch.fnmatchcase("main", props["branches-ignore"][0]))
-                self.assertFalse(fnmatch.fnmatchcase("feature/my-work", props["branches-ignore"][0]))
-                unprotected = source.replace(
-                    "    branches-ignore:\n      - 'hamster/staged/**'\n"
-                    "      # Disposable W3 publisher canary/seed refs are not admission.\n"
-                    "      - 'hamster/admitted/w3-*'\n", "")
+                    "hamster/admitted/atc-1-lane-sha",
+                    "hamster/merge/lane/pr-1/" + "a" * 40,
+                ), AMR_EXCLUSIONS):
+                    self.assertTrue(fnmatch.fnmatchcase(branch, pattern))
+                for branch in ("main", "feature/my-work"):
+                    self.assertFalse(any(fnmatch.fnmatchcase(branch, pattern)
+                                         for pattern in AMR_EXCLUSIONS))
+                unprotected = source.replace("      - 'hamster/staged/**'\n", "")
                 self.assertFalse(excludes_staged_push(unprotected))
                 too_narrow = source.replace(
                     "'hamster/staged/**'", "'hamster/proposed/**'")
                 self.assertFalse(excludes_staged_push(too_narrow))
+
+    def test_transport_exclusions_do_not_relax_isolation_parser(self):
+        def workflow(branches):
+            return "on:\n  push:\n    branches-ignore:\n" + "".join(
+                "      - '" + pattern + "'\n" for pattern in branches)
+        for reviewed in (W3_EXCLUSIONS, AMR_EXCLUSIONS):
+            self.assertTrue(excludes_staged_push(workflow(reviewed)))
+            self.assertTrue(excludes_w3_disposable_push(workflow(reviewed)))
+        for branches in (
+            AMR_EXCLUSIONS[1:],
+            AMR_EXCLUSIONS[:1] + AMR_EXCLUSIONS[2:],
+            AMR_EXCLUSIONS[:-1],
+            AMR_EXCLUSIONS[:2] + AMR_EXCLUSIONS[3:],
+            AMR_EXCLUSIONS + ["main"],
+            AMR_EXCLUSIONS + ["!hamster/staged/**"],
+            AMR_EXCLUSIONS[:2] + ["hamster/admitted/**", "hamster/merge/**"],
+        ):
+            with self.subTest(branches=branches):
+                self.assertFalse(excludes_staged_push(workflow(branches)))
+                self.assertFalse(excludes_w3_disposable_push(workflow(branches)))
 
     def test_branch_allow_patterns_must_be_provably_disjoint(self):
         for pattern in ("main", "scratch/p8-h9-*", "hamster/proof-audit/**",
@@ -420,3 +447,4 @@ class StagedPushIsolationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

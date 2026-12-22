@@ -1,0 +1,3 @@
+phil-record-origin-v1	grammar-v1	test/fixtures/fsem01-rec02b-production-v1/equal-typed.phil	9a0753c9f6a6b93040f24c4461b30e53f439f1785d9b60365e8f691145387ff9
+record	equal-packet-site	decl.fsem01.rec02b.test.packet	0	58
+fn	equal-unpack-site	decl.fsem01.rec02b.test.unpack	58	177

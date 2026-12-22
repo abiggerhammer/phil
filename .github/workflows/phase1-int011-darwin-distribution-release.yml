@@ -1,8 +1,8 @@
 name: Phase 1 INT-011 Darwin Distribution Release
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: int011-darwin-hold-validation-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 on:
   pull_request:
@@ -47,8 +47,9 @@ env:
 jobs:
   darwin-build-submit:
     # Never run signing/notarization on PR merge code; only trusted main.
+    # Temporary release HOLD: do not enter the protected environment.
     if: >-
-      github.ref == 'refs/heads/main' &&
+      false && github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' ||
        (github.event_name == 'workflow_dispatch' && github.actor == 'abiggerhammer'))
     runs-on: macos-26
@@ -160,8 +161,9 @@ jobs:
 
   darwin-poll-assess:
     # Never run signing/notarization on PR merge code; only trusted main.
+    # Temporary release HOLD: do not enter the protected environment.
     if: >-
-      github.ref == 'refs/heads/main' &&
+      false && github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' ||
        (github.event_name == 'workflow_dispatch' && github.actor == 'abiggerhammer'))
     needs:

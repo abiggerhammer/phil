@@ -80,6 +80,7 @@ data Statement
 data Pattern
   = BindPattern Text
   | TuplePattern [Located Pattern]
+  | RecordPattern (Located Text) [(Located Text, Located Text)]
   deriving (Eq, Show)
 
 data SurfaceType

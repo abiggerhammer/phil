@@ -30,6 +30,10 @@ on:
       - 'scripts/test_mhb_atc_worker_broker.py'
       - 'scripts/test_mhb_atc_staged_push_ci.py'
       - 'scripts/test_mhb_atc_privileged_pr_ci.py'
+      - 'scripts/mhb_amr_admission.py'
+      - 'scripts/mhb_amr_bridge.py'
+      - 'scripts/test_mhb_amr_bridge.py'
+      - '.github/amr-production-bridge.json'
       - 'scripts/mhb_atc_live_authority.py'
       - 'scripts/test_mhb_atc_live_authority.py'
       - 'docs/phase-2/mhb-atc-live-authority-audit.md'
@@ -96,6 +100,10 @@ on:
       - 'scripts/test_mhb_atc_worker_broker.py'
       - 'scripts/test_mhb_atc_staged_push_ci.py'
       - 'scripts/test_mhb_atc_privileged_pr_ci.py'
+      - 'scripts/mhb_amr_admission.py'
+      - 'scripts/mhb_amr_bridge.py'
+      - 'scripts/test_mhb_amr_bridge.py'
+      - '.github/amr-production-bridge.json'
       - 'scripts/mhb_atc_live_authority.py'
       - 'scripts/test_mhb_atc_live_authority.py'
       - 'docs/phase-2/mhb-atc-live-authority-audit.md'
@@ -149,6 +157,8 @@ jobs:
           persist-credentials: false
       - name: Syntax
         run: python3 -m py_compile scripts/mhb_atc.py scripts/test_mhb_atc.py scripts/mhb_atc_stage.py scripts/test_mhb_atc_stage.py scripts/mhb_atc_admit.py scripts/test_mhb_atc_admit.py scripts/mhb_atc_immutable.py scripts/test_mhb_atc_immutable.py scripts/mhb_atc_inventory.py scripts/test_mhb_atc_inventory.py scripts/test_mhb_atc_auto_config.py scripts/test_mhb_atc_worker_preflight.py scripts/mhb_atc_worker_app_identity.py scripts/test_mhb_atc_worker_app_identity.py scripts/mhb_atc_w3_readiness.py scripts/test_mhb_atc_w3_readiness.py scripts/mhb_atc_w3_ref_trial.py scripts/mhb_atc_w3_default_quarantine.py  scripts/mhb_atc_w3_fanout_observer.py scripts/test_mhb_atc_w3_fanout_observer.py scripts/mhb_atc_w3_fanout_probe.py scripts/mhb_atc_w3_fanout_provenance.py scripts/mhb_atc_w3_fanout_evidence.py scripts/test_mhb_atc_w3_fanout_probe.py scripts/test_mhb_atc_w3_fanout_provenance.py scripts/test_mhb_atc_w3_ref_trial.py scripts/mhb_atc_w3_provenance.py scripts/test_mhb_atc_w3_provenance.py scripts/mhb_atc_w3_evidence.py scripts/test_mhb_atc_w3_evidence.py scripts/mhb_atc_worker_broker.py scripts/test_mhb_atc_worker_broker.py scripts/test_mhb_atc_staged_push_ci.py scripts/test_mhb_atc_privileged_pr_ci.py scripts/mhb_atc_live_authority.py scripts/test_mhb_atc_live_authority.py scripts/mhb_atc_reconcile.py scripts/test_mhb_atc_reconcile.py
+      - name: Offline AMR production bridge contracts (no credentials)
+        run: python3 -I -B scripts/test_mhb_amr_bridge.py
       - name: Offline radar and admission-policy tests
         run: python3 scripts/test_mhb_atc.py
       - name: Offline durable staging-intent tests

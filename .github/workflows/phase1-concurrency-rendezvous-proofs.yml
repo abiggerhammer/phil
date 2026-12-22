@@ -44,7 +44,7 @@ jobs:
   rocq-concurrency-rendezvous-proof:
     runs-on: ubuntu-latest
     container:
-      image: rocq/rocq-prover:9.2.0
+      image: rocq/rocq-prover:9.2.1@sha256:be269adac88f30f06a43a7a0271c4fac5c0f2a5f7df8afd33e350209e7361ac5
       options: --user root
     steps:
       - uses: actions/checkout@v4
@@ -121,7 +121,7 @@ jobs:
             > concurrency-rendezvous-proof/PHIL-CONC-RENDEZVOUS-001.proof.sha256
           {
             echo 'obligation=PHIL-CONC-RENDEZVOUS-001'
-            echo 'evidence=Rocq-9.2.0-machine-refinement-staging'
+            echo 'evidence=Rocq-9.2.1-machine-refinement-staging'
             cat concurrency-rendezvous-proof/PHIL-CONC-RENDEZVOUS-001.proof.sha256
           } > concurrency-rendezvous-proof/PHIL-CONC-RENDEZVOUS-001.proof-certificate.txt
           cat concurrency-rendezvous-proof/PHIL-CONC-RENDEZVOUS-001.proof-certificate.txt

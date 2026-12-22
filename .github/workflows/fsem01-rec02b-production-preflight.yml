@@ -1,0 +1,147 @@
+name: FSEM-01 REC-02B production record projection
+
+on:
+  push:
+    branches: [formal-semantics/fsem01-rec02b-production]
+  pull_request:
+    paths:
+      - '.github/workflows/fsem01-rec02b-production-preflight.yml'
+      - 'phil-core.cabal'
+      - 'proof/Phil/Surface/RecordProductionREC02B.v'
+      - 'src/Phil/Compiler.hs'
+      - 'src/Phil/Compiler/SourceArchitecture.hs'
+      - 'src/Phil/Compiler/SourceCore.hs'
+      - 'src/Phil/Surface/Check/Engine.hs'
+      - 'src/Phil/Surface/Check/Preflight.hs'
+      - 'src/Phil/Surface/GrammarV1/CheckedRecordProjection.hs'
+      - 'src/Phil/Surface/GrammarV1/RecordSourceIdentity.hs'
+      - 'src/Phil/Surface/Syntax.hs'
+      - 'test/Phase1FSEM01Rec02BProduction*'
+      - 'test/fixtures/fsem01-rec02b-production-v1/**'
+      - 'docs/phase-1/formal-semantics-record-production-rec02b-fsem01-v1.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow_ref }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  rocq:
+    name: Strict Rocq 9.2 conditional projection and accepted regression proofs
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          persist-credentials: false
+      - name: Check exact proof objects and extract accepted P9 regression kernels
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          image=rocq/rocq-prover@sha256:33926fb3757b2b560c3844157bd64173a26b6d338a256be1ae5eec8df2019025
+          docker pull "$image"
+          docker create --name rec02b-proof --network none \
+            --mount type=bind,src="$PWD/proof/Phil/Surface/RecordProductionREC02B.v",dst=/input/RecordProductionREC02B.v,readonly \
+            --mount type=bind,src="$PWD/proof/Phil/Verification",dst=/input/verification,readonly \
+            "$image" bash -c '
+              set -euo pipefail
+              rocq --version
+              mkdir -p /tmp/check/proof/Phil/{Surface,Verification}
+              cd /tmp/check
+              cp /input/RecordProductionREC02B.v proof/Phil/Surface/
+              cp /input/verification/{FSEM05SteveGetSelectedSourceEvents,FSEM06SteveGetSelectedCorePayloadRefinement,P9G3SteveGetSelectedTraceRefinement}.v proof/Phil/Verification/
+              paths=(Surface/RecordProductionREC02B Verification/FSEM05SteveGetSelectedSourceEvents Verification/FSEM06SteveGetSelectedCorePayloadRefinement Verification/P9G3SteveGetSelectedTraceRefinement)
+              counts=(8 20 32 22)
+              for i in "${!paths[@]}"; do
+                name="${paths[i]}"
+                rocq c -Q proof/Phil Phil "proof/Phil/$name.v" | tee assumptions.log
+                test "$(grep -c "^Closed under the global context" assumptions.log)" -eq "${counts[i]}"
+                ! grep -Eq "^Axioms:" assumptions.log
+              done
+              rocq check -Q proof/Phil Phil Phil.Surface.RecordProductionREC02B Phil.Verification.FSEM05SteveGetSelectedSourceEvents Phil.Verification.FSEM06SteveGetSelectedCorePayloadRefinement Phil.Verification.P9G3SteveGetSelectedTraceRefinement
+              test -s FSEM06SteveGetNativeKernel.hs
+              test -s P9G3OriginalInputKernel.hs
+              sha256sum FSEM06SteveGetNativeKernel.hs P9G3OriginalInputKernel.hs > SHA256SUMS
+            '
+          trap 'docker rm -f rec02b-proof >/dev/null' EXIT
+          docker start -a rec02b-proof
+          test "$(docker inspect --format '{{.State.ExitCode}}' rec02b-proof)" = 0
+          mkdir -p "$RUNNER_TEMP/rec02b-kernels"
+          for f in FSEM06SteveGetNativeKernel.hs P9G3OriginalInputKernel.hs SHA256SUMS; do
+            docker cp "rec02b-proof:/tmp/check/$f" "$RUNNER_TEMP/rec02b-kernels/"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rec02b-exact-regression-kernels
+          path: ${{ runner.temp }}/rec02b-kernels
+          if-no-files-found: error
+
+  strict-native:
+    name: Strict GHC 9.6.7 production, private and installed API controls
+    needs: rocq
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.EXPECTED_HEAD }}
+          persist-credentials: false
+      - uses: haskell-actions/setup@v2
+        with:
+          ghc-version: '9.6.7'
+          cabal-version: '3.18.1.0'
+          cabal-update: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: rec02b-exact-regression-kernels
+          path: ${{ runner.temp }}/rec02b-kernels
+      - name: Build and run exact production and accepted regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(ghc --numeric-version)" = 9.6.7
+          (cd "$RUNNER_TEMP/rec02b-kernels" && sha256sum -c SHA256SUMS)
+          bash scripts/ci/cabal-update-retry.sh
+          cabal build all --ghc-options=-Werror
+          tests=(Phase1FSEM01Rec02BProductionMain Phase1FSEM01Rec02ANominalRecordMain
+            Phase1FSEM01Rec01SourceRecordDispositionMain Phase1FSEM01FlatProductMain
+            Phase1INT001SourceArchitectureMain Phase1INT001SourceSystemsMain
+            FSEM05SteveGetSelectedSourceEventMain FSEM06SteveGetSelectedCorePayloadMain
+            P9G3SelectedInputValidatorMain)
+          for test_name in "${tests[@]}"; do
+            cabal exec -- ghc --make -XGHC2021 -Wall -Werror -isrc -itest -i"$RUNNER_TEMP/rec02b-kernels" \
+              -outputdir "$RUNNER_TEMP/rec02b-ghc" "test/$test_name.hs" -o "$RUNNER_TEMP/$test_name"
+            "$RUNNER_TEMP/$test_name"
+          done
+      - name: Observe private faults with the actual Engine interpreted in GHCi
+        shell: bash
+        run: |
+          set -euo pipefail
+          cabal repl lib:phil-core \
+            --repl-options="-Wall -Werror -ignore-dot-ghci -v0" \
+            < test/Phase1FSEM01Rec02BProductionPrivate.ghci 2>&1 | tee "$RUNNER_TEMP/rec02b-private.log"
+          test "$(grep -c '^PASS PRIVATE: ' "$RUNNER_TEMP/rec02b-private.log")" -eq 12
+          grep -Fxq 'REC-02B PRIVATE CONTROLS: 12' "$RUNNER_TEMP/rec02b-private.log"
+      - name: Installed client boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d)"
+          trap 'rm -rf "$dir"' EXIT
+          printf 'module Available (module Phil.Surface.Check) where\nimport Phil.Surface.Check\n' > "$dir/Available.hs"
+          cabal exec -- ghc -i -Wall -Werror -fno-code -package phil-core "$dir/Available.hs"
+          for name in Phil.Surface.GrammarV1.CheckedRecordProjection Phil.Surface.GrammarV1.RecordSourceIdentity Phil.Surface.Check.Engine; do
+            printf 'module Client where\nimport %s\n' "$name" > "$dir/Client.hs"
+            if cabal exec -- ghc -i -Wall -Werror -fno-code -package phil-core "$dir/Client.hs" > "$dir/result" 2>&1; then
+              echo "Unexpected installed access to $name" >&2
+              exit 1
+            fi
+            grep -F "$name" "$dir/result"
+            grep -E 'hidden module|Could not load module' "$dir/result"
+          done

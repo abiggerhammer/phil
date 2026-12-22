@@ -6,6 +6,7 @@ module Phil.Compiler.SourceArchitecture
   , CheckedSourceArchitecture (..)
   , SourceArchitectureError (..)
   , buildCheckedSourceArchitecture
+  , firstUnsupportedRecordPattern
   , sourceComponentInterfaceSemantics
   , sourceComponentDefinitionSemantics
   ) where
@@ -56,7 +57,8 @@ data CheckedSourceArchitecture = CheckedSourceArchitecture
   deriving (Eq, Show)
 
 data SourceArchitectureError
-  = SourceArchitectureRootBindingMissing Text
+  = SourceArchitectureUnsupportedRecordPattern SourceSpan
+  | SourceArchitectureRootBindingMissing Text
   | SourceArchitectureInstanceLineageMissing InstanceLineageSiteId
   | SourceArchitectureRootUnitMissing
   | SourceArchitectureInstantiationError ArchitectureInstantiationError
@@ -72,6 +74,9 @@ buildCheckedSourceArchitecture
   -> CheckedSourceBundle
   -> Either SourceArchitectureError CheckedSourceArchitecture
 buildCheckedSourceArchitecture rootInstances checkedBundle = do
+  case firstUnsupportedRecordPattern checkedBundle of
+    Just spanValue -> Left (SourceArchitectureUnsupportedRecordPattern spanValue)
+    Nothing -> Right ()
   let rootName = checkedSourceSelectedRoot checkedBundle
       rootDeclarationKey = checkedSourceSelectedRootKey checkedBundle
       lineage = checkedSourceLineage checkedBundle
@@ -125,6 +130,93 @@ buildCheckedSourceArchitecture rootInstances checkedBundle = do
           | checkedSourceDeclarationKey unit == key = Just unit
           | otherwise = go rest
 
+-- | Inspect all carried units in bundle order, then each syntax node in
+-- source order. No checked summaries or retained semantic forms are trusted
+-- to attest that an ordinary source carrier lacks record patterns.
+firstUnsupportedRecordPattern :: CheckedSourceBundle -> Maybe SourceSpan
+firstUnsupportedRecordPattern = first . map (component . locatedValue . checkedSourceComponent)
+  . checkedSourceUnits
+  where
+    first = foldr (\current rest -> case current of
+      Just _ -> current
+      Nothing -> rest) Nothing
+
+    component value = first
+      (map (optional ty . parameterType . locatedValue) (componentParameters value)
+        ++ [optional ty (componentProvides value), block (componentBody value)])
+
+    optional visit = maybe Nothing visit
+    block = first . map statement . blockStatements . locatedValue
+    statement value = case locatedValue value of
+      LetStatement destination rhs -> first [binding destination, expression rhs]
+      ReturnStatement result -> expression result
+      ExpressionStatement result -> expression result
+    binding value = case locatedValue value of
+      BindPattern _ -> Nothing
+      TuplePattern children -> first (map binding children)
+      RecordPattern _ _ -> Just (locatedSpan value)
+    ty value = case locatedValue value of
+      SurfaceUnitType -> Nothing
+      SurfaceBoolType -> Nothing
+      SurfaceUIntType _ -> Nothing
+      SurfaceBytesType size -> expression size
+      SurfaceFrameType _ -> Nothing
+      SurfaceProofType prop -> proposition prop
+      SurfaceValidatedType _ context subject -> expressions [context, subject]
+      SurfaceNamedType _ arguments -> expressions arguments
+
+    expressions = first . map expression
+    expression value = case locatedValue value of
+      VariableExpression _ -> Nothing
+      IntegerExpression _ -> Nothing
+      BooleanExpression _ -> Nothing
+      UnitExpression -> Nothing
+      TupleExpression entries -> expressions entries
+      CallExpression _ arguments -> expressions arguments
+      FieldExpression base _ -> expression base
+      BinaryExpression _ lhs rhs -> expressions [lhs, rhs]
+      ConstructExpression _ fields -> expressions (map snd fields)
+      ReceiveExpression message endpoint -> first [ty message, expression endpoint]
+      ReceiveFrameExpression endpoint -> expression endpoint
+      RecognizeExpression _ frame -> expression frame
+      ValidateExpression _ context subject ->
+        first [optional expression context, expression subject]
+      SendExpression payload endpoint -> expressions [payload, endpoint]
+      SendExactExpression payload endpoint -> expressions [payload, endpoint]
+      ReceiveExactExpression count endpoint evidence ->
+        first [expression count, expression endpoint, optional expression evidence]
+      SelectExpression branch endpoint evidence ->
+        first [expressions (branchValueArguments branch), expression endpoint, optional expression evidence]
+      CommitReceiveExpression pending evidence -> expressions [pending, evidence]
+      BorrowExpression owner _ body -> first [expression owner, block body]
+      DecideExpression subject arms -> first (expression subject : map arm arms)
+      OfferExpression endpoint arms -> first (expression endpoint : map arm arms)
+      FailExpression target endpoint ->
+        first [expressions (failureTargetArguments target), expression endpoint]
+      CloseExpression endpoint -> expression endpoint
+      ReleaseExpression owner -> expression owner
+      AcceptExpression value' payload -> first [expression value', ty payload]
+      ProveExpression prop -> proposition prop
+      FallbackExpression primary fallback -> first [expression primary, fallbackExpression fallback]
+    arm = block . caseArmBody . locatedValue
+    fallbackExpression fallback = case fallback of
+      FailFallback _ -> Nothing
+      RejectFallback value -> expression value
+
+    proposition value = case locatedValue value of
+      PropositionTrue -> Nothing
+      PropositionFalse -> Nothing
+      PropositionEqual lhs rhs -> expressions [lhs, rhs]
+      PropositionNotEqual lhs rhs -> expressions [lhs, rhs]
+      PropositionLessThan lhs rhs -> expressions [lhs, rhs]
+      PropositionLessEqual lhs rhs -> expressions [lhs, rhs]
+      PropositionGreaterThan lhs rhs -> expressions [lhs, rhs]
+      PropositionGreaterEqual lhs rhs -> expressions [lhs, rhs]
+      PropositionAtom _ arguments -> expressions arguments
+      PropositionConjunction lhs rhs -> first [proposition lhs, proposition rhs]
+      PropositionDisjunction lhs rhs -> first [proposition lhs, proposition rhs]
+      PropositionNegation inner -> proposition inner
+
 -- | Public source contract semantics.  The component's display name is
 -- intentionally excluded; parameter names/types and provides type remain part
 -- of the checked public contract in the current Phase 1 surface.
@@ -166,6 +258,14 @@ patternSemantics patternValue = case patternValue of
   BindPattern name -> tagged "bind" [atom name]
   TuplePattern patterns -> tagged "tuple-pattern"
     [SemanticOrdered (map (patternSemantics . locatedValue) patterns)]
+
+  RecordPattern constructor fields -> tagged "record-pattern"
+    [ atom (locatedValue constructor)
+    , SemanticOrdered
+        [ tagged "field-binding" [atom (locatedValue label), atom (locatedValue destination)]
+        | (label, destination) <- fields
+        ]
+    ]
 
 typeSemantics :: SurfaceType -> SemanticForm
 typeSemantics surfaceType = case surfaceType of

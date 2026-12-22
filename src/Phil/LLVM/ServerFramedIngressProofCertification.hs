@@ -139,7 +139,7 @@ phase0ServerFramedIngressProofCertification llvmProof = do
         , ("predecessor_cert014", unDigest (artifactDigest proofBoundCert014))
         , ("proof_certificate", unDigest proofDigest)
         , ("proof_assistant", "Rocq")
-        , ("rocq_version", "9.2.0")
+        , ("rocq_version", "9.2.1")
         , ("certificate_profile", "proof-assistant-theorem/v1")
         , ("ingress_identity", "explicit transport/pending/frame/raw/record/reason per grammar")
         , ("frame_view", "borrow-no-copy")
@@ -180,7 +180,7 @@ phase0ServerFramedIngressProofCertification llvmProof = do
             , "runtime-abi-profile:" <> llvmRuntimeABIProfile moduleValue
             , "compilation-profile:" <> sourceCompilationProfile
             , "source-successor:recognition-failure-detail-v1"
-            , "rocq:9.2.0"
+            , "rocq:9.2.1"
             ]
         , revisionAcceptanceRule = AcceptEntry TranslationValidated (EvidenceRole "translation_validated")
         , revisionGeneratedFrom = [proofRevisionId]

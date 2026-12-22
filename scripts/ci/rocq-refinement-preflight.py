@@ -110,6 +110,14 @@ def step_script(lines: list[str], name: str) -> str:
     return script
 
 
+def require_rocq_version(info: str, pinned: str | None) -> None:
+    # Both the image metadata and the compiler must identify this exact release.
+    if pinned != "9.2.1":
+        raise RuntimeError(f"expected pinned container ROCQ_VERSION=9.2.1, got {pinned!r}")
+    if not re.search(r"(?m)^The Rocq Prover, version 9\.2\.1(?:[ \t]|$)", info):
+        raise RuntimeError("Rocq 9.2.1 required; refusing other toolchain")
+
+
 def main() -> None:
     compiler = os.environ.get("COMPILER")
     if compiler:
@@ -118,14 +126,7 @@ def main() -> None:
                              capture_output=True)
     info = (version.stdout + version.stderr).strip()
     print(f"Compiler: {info}", flush=True)
-    # The pinned 9.2.0 image advertises ROCQ_VERSION=9.2.0 but its
-    # CLI prints "The Rocq Prover, version 9.2". Accept that exact
-    # shortened presentation; do not mistake 9.2.1 or 9.20 for it.
-    pinned = os.environ.get("ROCQ_VERSION")
-    if pinned != "9.2.0":
-        raise RuntimeError(f"expected pinned container ROCQ_VERSION=9.2.0, got {pinned!r}")
-    if not re.search(r"(?<![\d.])9\.2(?:\.0)?(?![\d.])", info):
-        raise RuntimeError("Rocq 9.2.0 (CLI 9.2) required; refusing other toolchain")
+    require_rocq_version(info, os.environ.get("ROCQ_VERSION"))
     source_sha = subprocess.run(["git", "-c", f"safe.directory={Path.cwd()}",
                                  "rev-parse", "--verify", "HEAD"],
                                 check=True, capture_output=True, text=True).stdout.strip()

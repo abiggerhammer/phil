@@ -1,0 +1,112 @@
+{
+  "schema": "phil.amr.production-bridge/v1",
+  "enabled": true,
+  "lanes": {
+    "proof-audit": {
+      "intake_enabled": false,
+      "source_repository": null,
+      "source_owner": null,
+      "source_repository_id": null,
+      "source_owner_id": null,
+      "allowed_paths": [
+        "proof",
+        "audit",
+        "docs",
+        "test"
+      ]
+    },
+    "rocq-refinement": {
+      "intake_enabled": true,
+      "source_repository": "phil-workers/rocq-refinement",
+      "source_owner": "phil-workers",
+      "source_repository_id": 1506353021,
+      "source_owner_id": 372075765,
+      "allowed_paths": [
+        "proof",
+        "generated",
+        "src",
+        "test",
+        "grammar",
+        "docs",
+        "phil-core.cabal",
+        "_CoqProject"
+      ]
+    },
+    "impl-audit": {
+      "intake_enabled": true,
+      "source_repository": "phil-workers/impl-audit",
+      "source_owner": "phil-workers",
+      "source_repository_id": 1506378754,
+      "source_owner_id": 372075765,
+      "allowed_paths": [
+        "src",
+        "test",
+        "audit",
+        "docs",
+        "runtime",
+        "app",
+        "examples",
+        "phil-core.cabal"
+      ]
+    },
+    "p8-representation": {
+      "intake_enabled": false,
+      "source_repository": null,
+      "source_owner": null,
+      "source_repository_id": null,
+      "source_owner_id": null,
+      "allowed_paths": [
+        "src",
+        "proof",
+        "test",
+        "docs",
+        "grammar",
+        "generated",
+        "phil-core.cabal"
+      ]
+    },
+    "p9-evidence": {
+      "intake_enabled": false,
+      "source_repository": null,
+      "source_owner": null,
+      "source_repository_id": null,
+      "source_owner_id": null,
+      "allowed_paths": [
+        "audit",
+        "docs",
+        "proof",
+        "src",
+        "test",
+        "generated",
+        "phil-core.cabal"
+      ]
+    }
+  },
+  "legacy_subjects": [],
+  "ruleset_revisions": [
+    {
+      "id": 30163563,
+      "name": "ATC staged creator exclusion",
+      "created_at": "2026-12-21T22:14:23.150Z",
+      "updated_at": "2026-12-21T22:14:23.236Z"
+    },
+    {
+      "id": 30163586,
+      "name": "ATC immutable staged refs",
+      "created_at": "2026-12-21T22:14:39.152Z",
+      "updated_at": "2026-12-21T22:14:39.192Z"
+    },
+    {
+      "id": 30163611,
+      "name": "AMR intent creator exclusion",
+      "created_at": "2026-12-21T22:14:56.707Z",
+      "updated_at": "2026-12-21T22:14:56.779Z"
+    },
+    {
+      "id": 30163647,
+      "name": "AMR immutable intents",
+      "created_at": "2026-12-21T22:15:12.532Z",
+      "updated_at": "2026-12-21T22:15:12.572Z"
+    }
+  ]
+}

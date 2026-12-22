@@ -78,19 +78,19 @@ data RocqBundleCertificationError
   deriving (Eq, Show)
 
 checkerProfile :: Text
-checkerProfile = "rocq/9.2.0 externally checked; trusted-packaging/proof-assistant-theorem/v1"
+checkerProfile = "rocq/9.2.1 externally checked; trusted-packaging/proof-assistant-theorem/v1"
 
 certificationValidity :: ValidityScope
 certificationValidity = ValidityScope (Map.fromList
   [ ("proof_assistant", "Rocq")
-  , ("rocq_version", "9.2.0")
+  , ("rocq_version", "9.2.1")
   , ("certificate_profile", "proof-assistant-theorem/v1")
   ])
 
 certificationValidityContext :: Map.Map Text Text
 certificationValidityContext = validityDimensions certificationValidity
 
--- | Package a bundle of proof bytes already checked by a trusted Rocq producer.
+-- | Package a bundle of proof bytes already checked by a trusted Rocq 9.2.1 producer.
 --
 -- This pure boundary hashes and binds supplied source/object bytes but does not
 -- run or authenticate Rocq; successful checking is an explicit caller premise.
@@ -131,7 +131,7 @@ packageTrustedRocqProofBundle spec inputs = do
         , manifestPhilCoreDigest = coreDigest
         , manifestImplementationDigest = implementationDigest
         , manifestTarget = "rocq-proof-bundle/" <> obligationText
-        , manifestCompilationProfile = "rocq-9.2.0/proof-assistant-theorem-bundle/v1"
+        , manifestCompilationProfile = "rocq-9.2.1/proof-assistant-theorem-bundle/v1"
         , manifestObligationRevisions = Set.singleton (revisionId revision)
         , manifestCertificationScope = Set.singleton (revisionId revision)
         , manifestEvidenceEntries = Set.fromList (map evidenceEntryId evidenceEntries)
@@ -208,7 +208,7 @@ bundleRevision spec = provisional { revisionId = deriveRevisionId provisional }
       , revisionRepresentation = rocqBundleRepresentation spec
       , revisionSubjectIds = rocqBundleSubjects spec
       , revisionContextIds =
-          [ "rocq/9.2.0"
+          [ "rocq/9.2.1"
           , "proof-assistant-theorem-bundle/v1"
           ]
       , revisionAcceptanceRule = AcceptAll
@@ -280,7 +280,7 @@ bundleEvidence revision result = provisional
       , evidenceObligationRevision = revisionId revision
       , evidenceAssuranceKind = ProofAssistantTheorem
       , evidenceRole = rocqPartRole part
-      , evidenceProducer = "trusted externally checked Rocq 9.2.0 inputs"
+      , evidenceProducer = "trusted externally checked Rocq 9.2.1 inputs"
       , evidenceChecker = "Phil trusted proof-bundle packaging boundary; successful Rocq checking is an explicit caller precondition"
       , evidenceArtifact = Just (rocqPartResultCertificateArtifact result)
       , evidenceInputDigests =

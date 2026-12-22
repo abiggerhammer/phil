@@ -18,6 +18,13 @@ concurrency:
 
 jobs:
   register:
+    # Production bridge registers its own exact candidate; old dispatch cannot
+    # create/update queue records during production operation.
+    if: >-
+      github.repository == 'abiggerhammer/phil' &&
+      github.ref == 'refs/heads/main' &&
+      github.event.sender.id == 358829247 &&
+      vars.MHB_AMR_PRODUCTION_BRIDGE_ENABLED != 'true'
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout trusted main

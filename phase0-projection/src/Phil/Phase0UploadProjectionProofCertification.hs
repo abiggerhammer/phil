@@ -165,7 +165,7 @@ phase0UploadProjectionProofCertification proofBundle projectionImplementationSou
         , ("predecessor_cert017", unDigest (artifactDigest proofBoundCert017))
         , ("projection_proof_certificate", unDigest proofDigest)
         , ("proof_assistant", "Rocq")
-        , ("rocq_version", "9.2.0")
+        , ("rocq_version", "9.2.1")
         , ("certificate_profile", "proof-assistant-theorem/v1")
         , ("template_scope", "frozen-phase0-upload-client+server")
         , ("generic_source_lowerer", "not claimed")
@@ -210,7 +210,7 @@ phase0UploadProjectionProofCertification proofBundle projectionImplementationSou
             , "runtime-abi-profile:" <> llvmRuntimeABIProfile moduleValue
             , "compilation-profile:" <> sourceCompilationProfile
             , "template:frozen-phase0-upload-client+server"
-            , "rocq:9.2.0"
+            , "rocq:9.2.1"
             ]
         , revisionAcceptanceRule =
             AcceptEntry TranslationValidated (EvidenceRole "translation_validated")

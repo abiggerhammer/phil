@@ -1,0 +1,110 @@
+:set -XOverloadedStrings
+:module + *Phil.Surface.Check.Engine *Phil.Surface.GrammarV1.CheckedRecordProjection *Phil.Surface.GrammarV1.RecordSourceIdentity
+import qualified Data.ByteString as Bytes
+import qualified Phil.Core.Context as Core
+import qualified Phil.Core.Static as Static
+import System.Exit (exitFailure)
+:{
+do
+  let path = "test/fixtures/fsem01-rec02b-production-v1/equal-typed.phil"
+      require value = either (\err -> print err >> exitFailure) pure value
+      assert label ok = if ok then putStrLn ("PASS PRIVATE: " <> label) else putStrLn label >> exitFailure
+      rejected detail run = case recordProjectionOutcome run of
+        Left err -> Text.isInfixOf detail (surfaceErrorDetail err)
+        Right _ -> False
+  source <- Bytes.readFile path
+  manifest <- Bytes.readFile "test/fixtures/fsem01-rec02b-production-v1/equal-typed.tsv"
+  let selection = (source, manifest)
+      static = Static.emptyStaticContext
+      env = emptySurfaceEnvironment static
+  subject <- require (checkSelectedRecordProjection static (Text.pack path) selection selection)
+  case (recordStatements subject, recordProjectionInitial (traceSurfaceCheckedRecord subject)) of
+    ([binding@(Located site (LetStatement (Located patSite (RecordPattern constructor [(tag, first), (payload, linear), (flag, second)])) rhs)), ret], Just initial) -> do
+      let witness = projectionWitness subject
+          owner = grammarV1ResolvedBinderCoreName (checkedOwner witness)
+          returned = grammarV1ResolvedBinderCoreName (checkedReturnedBinder witness)
+          run start = runCheckedRecord subject env binding ret start
+          context start = resourceContext (stateCore start)
+          setContext start next = start { stateCore = (stateCore start) { resourceContext = next } }
+          failedBefore expected start = let trace = run start in
+            recordProjectionInitial trace == Just start && recordProjectionAfterLet trace == Nothing
+              && recordProjectionTerminal trace == Nothing && rejected expected trace
+          swapped = Located site (LetStatement (Located patSite (RecordPattern constructor
+            [(tag, first { locatedValue = locatedValue second }), (payload, linear),
+              (flag, second { locatedValue = locatedValue first })])) rhs)
+          swappedRun = runCheckedRecord subject env swapped ret initial
+      assert "equal-typed destination substitution under the same sealed subject" $
+        rejected "exact checked original source projection" swappedRun &&
+          recordProjectionInitial swappedRun == Just initial && recordProjectionAfterLet swappedRun == Nothing
+      assert "missing owner reaches native gate" $
+        failedBefore "UnknownBinding" (setContext initial Core.emptyContext)
+      wrong <- require (Core.insertBinding Linear owner TyUnit Core.emptyContext)
+      assert "wrong native nominal owner precedes metadata" $
+        failedBefore "NominalRecordOwnerMismatch" (setContext initial wrong)
+      borrowed <- require (Core.startSharedLoan owner (context initial))
+      assert "active owner loan native refusal" $
+        failedBefore "OwnerBorrowed" (setContext initial borrowed)
+      occupied <- require (Core.insertBinding Unrestricted returned TyUnit (context initial))
+      assert "native destination collision" $
+        failedBefore "DuplicateBinding" (setContext initial occupied)
+      assert "metadata destination collision after native validation" $
+        failedBefore "metadata collides" initial
+          { stateBindings = Map.insert (unName returned) (BindingMeta Unrestricted TyUnit PlainShape)
+              (stateBindings initial) }
+      assert "missing metadata after valid native transition" $
+        failedBefore "owner metadata" initial {stateBindings = Map.empty}
+      let CheckedRecordProjection st selectedPath selected witness' component resultType = subject
+          ConditionallyCheckedRecord ident fn own out plan = witness'
+          malformed = ConditionallyCheckedRecord ident fn own out
+            [(field, if ownedFieldMode field == Linear then Nothing else destination) | (field,destination) <- plan]
+          corrupt = CheckedRecordProjection st selectedPath selected malformed component resultType
+          wrongInitial = setContext initial wrong
+          schemaRun = runCheckedRecord corrupt env binding ret wrongInitial
+      assert "native missing Linear disposition precedes native owner mismatch" $
+        rejected "MissingLinearFieldDisposition" schemaRun &&
+          recordProjectionInitial schemaRun == Just wrongInitial && recordProjectionAfterLet schemaRun == Nothing
+      let unit mode = BindingMeta mode TyUnit PlainShape
+      g <- require (insertBindingMeta site "gamma" (unit Unrestricted) initial)
+      a <- require (insertBindingMeta site "affine" (unit Affine) g)
+      l <- require (insertBindingMeta site "linear" (unit Linear) a)
+      loan <- require (Core.startSharedLoan (Name "affine") (context l))
+      let branch = SourceEvidenceBranch site "test-frame"
+          event = SourceEvidenceEvent site [branch] 3 (SourceBeginPolicyEvidence (Name "gamma") TyUnit)
+          spectators = (setContext l loan)
+            { stateFresh = 17, stateFrame = 9, stateEvidenceNextOrdinal = 4
+            , stateEvidenceBranchRoute = [branch], stateEvidenceEvents = [event]
+            , stateActiveEndpoint = Just "spectator-endpoint" }
+          terminalFailure = run spectators
+      case recordProjectionAfterLet terminalFailure of
+        Nothing -> exitFailure
+        Just after -> do
+          expected <- require (eliminateCheckedRecord witness (context spectators))
+          assert "native success preserves complete unrelated frame" $
+            (stateCore after) { resourceContext = context spectators } == stateCore spectators
+              && context after == expected && stateFresh after == 17 && stateFrame after == 9
+              && stateActiveEndpoint after == stateActiveEndpoint spectators
+              && stateEvidenceBranchRoute after == stateEvidenceBranchRoute spectators
+              && stateEvidenceEvents after == stateEvidenceEvents spectators
+              && stateEvidenceNextOrdinal after == 4
+              && all (\n -> Map.lookup n (stateBindings after) == Map.lookup n (stateBindings spectators))
+                ["gamma", "affine", "linear"]
+          assert "ordinary return terminal failure retains actual post-let prefix" $
+            recordProjectionInitial terminalFailure == Just spectators
+              && recordProjectionTerminal terminalFailure == Nothing
+              && either (const True) (const False) (recordProjectionOutcome terminalFailure)
+      let badRet = Located site (ReturnStatement (Located site UnitExpression))
+          failedReturn = runCheckedRecord subject env binding badRet initial
+      assert "return expression failure retains post-let prefix" $
+        recordProjectionAfterLet failedReturn == recordProjectionAfterLet (run initial)
+          && recordProjectionTerminal failedReturn == Nothing
+          && either (const True) (const False) (recordProjectionOutcome failedReturn)
+      let wrongType = CheckedRecordProjection st selectedPath selected witness' component TyUnit
+          mismatch = runCheckedRecord wrongType env binding ret initial
+      assert "ordinary successful return type compared against selected contract" $
+        rejected "checked scalar contract" mismatch
+          && recordProjectionAfterLet mismatch == recordProjectionAfterLet (run initial)
+          && recordProjectionTerminal mismatch == Nothing
+    _ -> exitFailure
+  putStrLn "REC-02B PRIVATE CONTROLS: 12"
+:}
+:quit

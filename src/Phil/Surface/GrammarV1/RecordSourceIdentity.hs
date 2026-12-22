@@ -8,6 +8,7 @@ module Phil.Surface.GrammarV1.RecordSourceIdentity
   , checkedFunctionIdentity
   , checkedOwner
   , checkedOwnerType
+  , checkedRecordFieldPlan
   , checkedReturnedBinder
   , eliminateCheckedRecord
   ) where
@@ -63,6 +64,9 @@ checkedOwnerType :: ConditionallyCheckedRecord -> Ty
 checkedOwnerType checked =
   let identity = checkedRecordIdentity checked
   in TyRecordNominal (identityDeclarationKey identity) (identityInterfaceRevision identity)
+
+checkedRecordFieldPlan :: ConditionallyCheckedRecord -> [(OwnedField, Maybe Name)]
+checkedRecordFieldPlan (ConditionallyCheckedRecord _ _ _ _ plan) = plan
 
 -- | The selection path and expected byte strings must come from an
 -- independently selected authority. This function checks correspondence, not

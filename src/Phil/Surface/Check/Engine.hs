@@ -7,6 +7,9 @@ module Phil.Surface.Check.Engine
   , traceSurfaceBorrowComponent
   , ProductEliminationRun (..)
   , traceSurfaceProductEliminationComponent
+  , RecordProjectionRun (..)
+  , checkSurfaceCheckedRecord
+  , traceSurfaceCheckedRecord
   , SourceIfJoinRun (..)
   , checkSurfaceSourceIfJoinComponent
   , traceSurfaceSourceIfJoinComponent
@@ -41,6 +44,15 @@ module Phil.Surface.Check.Engine
   , BorrowTraceRun (..)
   ) where
 
+import Phil.Core.DataDestruction (OwnedField (..))
+import Phil.Surface.GrammarV1.BinderScope (grammarV1ResolvedBinderCoreName)
+import Phil.Surface.GrammarV1.CheckedRecordProjection
+import Phil.Surface.GrammarV1.RecordSourceIdentity
+  ( checkedOwner
+  , checkedOwnerType
+  , checkedRecordFieldPlan
+  , eliminateCheckedRecord
+  )
 import Control.Monad (foldM, unless, when)
 import Data.List (find, foldl')
 import qualified Data.Map.Strict as Map
@@ -1679,9 +1691,25 @@ checkStatement
   -> Located Statement
   -> SurfacePath
   -> Either SurfaceCheckError [SurfacePath]
-checkStatement environment locatedStatement path =
+checkStatement = checkStatementWithRecord Nothing
+
+checkStatementWithRecord
+  :: Maybe CheckedRecordProjection
+  -> SurfaceEnvironment
+  -> Located Statement
+  -> SurfacePath
+  -> Either SurfaceCheckError [SurfacePath]
+checkStatementWithRecord record environment locatedStatement path =
   case locatedValue locatedStatement of
     LetStatement pattern' expression
+      | containsRecordPattern pattern' ->
+          case record of
+            Just subject
+              | [canonical, _] <- recordStatements subject
+              , locatedStatement == canonical ->
+                  (pure . continuePath) <$> consumeProjectedRecord subject pattern' (pathState path)
+            _ -> throw pattern' TypeMismatch
+              "record elimination requires the exact checked original source projection"
       | Just owner <- sourceCheckedProductOwner environment pattern' expression -> do
           after <- eliminateCheckedProduct environment pattern' expression
             owner (pathState path)
@@ -1810,6 +1838,118 @@ traceSurfaceProductEliminationComponent environment locatedComponent =
     _ -> Nothing
   where
     component = locatedValue locatedComponent
+
+-- | Observations of the actual committed prefixes and terminal path of the
+-- bounded runner. No supplied observation can authorize another transition.
+data RecordProjectionRun = RecordProjectionRun
+  { recordProjectionInitial :: Maybe SurfaceState
+  , recordProjectionAfterLet :: Maybe SurfaceState
+  , recordProjectionTerminal :: Maybe SurfacePath
+  , recordProjectionOutcome :: Either SurfaceCheckError SurfaceCheckResult
+  } deriving (Eq, Show)
+
+containsRecordPattern :: Located Pattern -> Bool
+containsRecordPattern value = case locatedValue value of
+  BindPattern _ -> False
+  TuplePattern patterns -> any containsRecordPattern patterns
+  RecordPattern _ _ -> True
+
+recordStatements :: CheckedRecordProjection -> [Located Statement]
+recordStatements = blockStatements . locatedValue . componentBody
+  . locatedValue . projectionComponent
+
+consumeProjectedRecord
+  :: CheckedRecordProjection -> Located Pattern -> SurfaceState
+  -> Either SurfaceCheckError SurfaceState
+consumeProjectedRecord subject pattern' state = do
+  -- Let the actual native operation establish schema/owner/freshness
+  -- precedence before any additional metadata consistency check.
+  restored <- case eliminateCheckedRecord witness context of
+    Left err -> throw pattern' StructuralUse
+      ("record elimination: " <> Text.pack (show err))
+    Right after -> Right after
+  unless (Map.lookup (unName owner) (stateBindings state) == Just ownerMetadata) $
+    throw pattern' TypeMismatch "record owner metadata differs from the checked Linear owner"
+  when (any (\(_, Name name) -> Map.member name (stateBindings state)) destinations) $
+    throw pattern' StructuralUse "record destination metadata collides with an active binding"
+  expected <- case foldM restore expectedBase destinations of
+    Left err -> throw pattern' StructuralUse
+      ("record successor consistency: " <> Text.pack (show err))
+    Right after -> Right after
+  unless (restored == expected) $
+    throw pattern' StructuralUse "record native successor differs from the checked field plan"
+  let rebound = Map.fromList
+        [ (name, BindingMeta mode ty (shapeForBinding name (shapeForType ty)))
+        | (OwnedField _ mode ty, Name name) <- destinations
+        ]
+  Right state
+    { stateCore = (stateCore state) { resourceContext = restored }
+    , stateBindings = Map.union rebound (Map.delete (unName owner) (stateBindings state))
+    }
+  where
+    witness = projectionWitness subject
+    owner = grammarV1ResolvedBinderCoreName (checkedOwner witness)
+    ownerTy = checkedOwnerType witness
+    ownerMetadata = BindingMeta Linear ownerTy (shapeForBinding (unName owner) (shapeForType ownerTy))
+    context = resourceContext (stateCore state)
+    expectedBase = context { linearBindings = Map.delete owner (linearBindings context) }
+    destinations = [(field, name) | (field, Just name) <- checkedRecordFieldPlan witness]
+    restore current (OwnedField _ mode ty, name) = insertBinding mode name ty current
+
+checkSurfaceCheckedRecord :: CheckedRecordProjection -> Either SurfaceCheckError SurfaceCheckResult
+checkSurfaceCheckedRecord = recordProjectionOutcome . traceSurfaceCheckedRecord
+
+traceSurfaceCheckedRecord :: CheckedRecordProjection -> RecordProjectionRun
+traceSurfaceCheckedRecord subject =
+  case (recordStatements subject, initialize) of
+    ([binding, returning], Right initial) ->
+      runCheckedRecord subject environment binding returning initial
+    (_, Left err) -> RecordProjectionRun Nothing Nothing Nothing (Left err)
+    (_, Right _) -> RecordProjectionRun Nothing Nothing Nothing
+      (throw locatedComponent TypeMismatch "checked record needs one let and final return")
+  where
+    locatedComponent = projectionComponent subject
+    component = locatedValue locatedComponent
+    witness = projectionWitness subject
+    owner = grammarV1ResolvedBinderCoreName (checkedOwner witness)
+    ty = checkedOwnerType witness
+    shape = shapeForType ty
+    metadata = BindingMeta Linear ty (shapeForBinding (unName owner) shape)
+    environment = (emptySurfaceEnvironment (projectionStatic subject))
+      { surfaceInitialBindings = Map.singleton (unName owner) (InitialBinding Linear ty shape) }
+    initialize = do
+      initial <- initializeState environment component
+      checkProvides environment initial component
+      let emptyResources = resourceContext (stateCore emptySurfaceState)
+          expected = emptyResources { linearBindings = Map.singleton owner ty }
+      unless (resourceContext (stateCore initial) == expected
+          && stateBindings initial == Map.singleton (unName owner) metadata) $
+        throw locatedComponent TypeMismatch "record initialization disagrees with the checked owner"
+      Right initial
+
+runCheckedRecord
+  :: CheckedRecordProjection -> SurfaceEnvironment -> Located Statement
+  -> Located Statement -> SurfaceState -> RecordProjectionRun
+runCheckedRecord subject environment binding returning initial =
+  case checkStatementWithRecord (Just subject) environment binding (continuePath initial) of
+    Left err -> failed Nothing err
+    Right [after] | pathControl after == PathContinue ->
+      case finish after of
+        Left err -> failed (Just (pathState after)) err
+        Right terminal -> RecordProjectionRun (Just initial) (Just (pathState after)) (Just terminal)
+          (Right (SurfaceCheckResult (componentName component) [toCoreControl terminal]))
+    Right _ -> RecordProjectionRun (Just initial) Nothing Nothing
+      (throw binding TypeMismatch "record let must produce one continuing successor")
+  where
+    locatedComponent = projectionComponent subject
+    component = locatedValue locatedComponent
+    failed after err = RecordProjectionRun (Just initial) after Nothing (Left err)
+    finish after = do
+      paths <- checkStatement environment returning after
+      case paths of
+        [returned] | pathControl returned == PathReturn (projectionReturnType subject) ->
+          finalizePath environment (locatedSpan locatedComponent) returned
+        _ -> throw returning TypeMismatch "record return disagrees with the checked scalar contract"
 
 evalLetExpression
   :: SurfaceEnvironment
