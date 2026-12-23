@@ -1,8 +1,9 @@
 module Phil.Surface.GrammarV1.BoundRelation
   ( grammarV1BoundRelationProposition
+  , grammarV1BoundRelationResult
   ) where
 
-import Phil.Core.Focusing (canonicalizeProposition)
+import Phil.Core.Focusing (FocusingError, canonicalizeProposition)
 import Phil.Core.SortCheck (checkPropositionSorts)
 import Phil.Core.Static (emptyStaticContext)
 import Phil.Core.Syntax (Proposition)
@@ -31,7 +32,18 @@ grammarV1BoundRelationProposition
   :: SurfaceState
   -> GrammarV1Proposition
   -> Maybe Proposition
-grammarV1BoundRelationProposition state source = case source of
+grammarV1BoundRelationProposition state source =
+  grammarV1BoundRelationResult state source >>= either (const Nothing) Just
+
+-- | The same binding and sorting route, retaining the actual focusing refusal
+-- for diagnostic consumers. Nothing still means an unsupported operand or
+-- non-relation. Callers requiring the established Maybe contract erase the
+-- error above; no new successful proposition can be produced.
+grammarV1BoundRelationResult
+  :: SurfaceState
+  -> GrammarV1Proposition
+  -> Maybe (Either FocusingError Proposition)
+grammarV1BoundRelationResult state source = case source of
   GrammarV1RelationProposition left operator right -> do
     leftTerm <- grammarV1BoundRefExpression state left
     rightTerm <- grammarV1BoundRefExpression state right
@@ -40,9 +52,7 @@ grammarV1BoundRelationProposition state source = case source of
           leftTerm
           rightTerm
     case checkPropositionSorts (stateCore state) proposition of
-      Right () -> Just proposition
+      Right () -> Just (Right proposition)
       Left _ ->
-        case canonicalizeProposition emptyStaticContext (stateCore state) proposition of
-          Right (canonical, _) -> Just canonical
-          Left _ -> Nothing
+        Just (fst <$> canonicalizeProposition emptyStaticContext (stateCore state) proposition)
   _ -> Nothing

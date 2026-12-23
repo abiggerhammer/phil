@@ -10,6 +10,7 @@ import Phil.Core.Focusing
   ( FocusStep (..)
   , FocusingError (..)
   )
+import Phil.Core.SortCheck (SortError (..))
 import Phil.Core.Static
   ( DeclarationKey (..)
   , declareOpaqueClaim
@@ -66,7 +67,12 @@ main = do
     , test "SURF-009 callable proposition competence remains bounded"
         semanticCallablePropositionCompetenceBoundary
     ]
-  if and results then pure () else exitFailure
+  diagnosticResults <- mapM
+    (\(parameters, predicate, expected) ->
+      test ("#2083 callable ensures: " <> Text.unpack predicate)
+        (callableEqualityDiagnostic parameters predicate expected))
+    equalityDiagnosticCases
+  if and (results <> diagnosticResults) then pure () else exitFailure
 
 test :: String -> Either String () -> IO Bool
 test label result = case result of
@@ -344,3 +350,57 @@ assert condition detail
 
 mapLeft :: (a -> b) -> Either a c -> Either b c
 mapLeft f = either (Left . f) Right
+
+-- Right () means the existing clause checker accepts the proposition, not
+-- that the proposition is proved. Left Nothing is the old generic refusal.
+equalityDiagnosticCases :: [(Text.Text, Text.Text, Either (Maybe SortError) ())]
+equalityDiagnosticCases =
+  [ (exact, "a + b == total", mismatch SortNat (SortUInt 64))
+  , (exact, "total == a + b", mismatch (SortUInt 64) SortNat)
+  , (exact, "a + b == toNat(total)", Right ())
+  , (exact, "toNat(total) == a + b", Right ())
+  , (extended, "a + b == narrow", mismatch SortNat (SortUInt 32))
+  , (extended, "narrow == a + b", mismatch (SortUInt 32) SortNat)
+  , (extended, "a + b == toNat(narrow)", Right ())
+  , (exact, "a == total", Right ())
+  , (exact, "a + b == total + a", Right ())
+  , (exact, "a + b <= total", Right ())
+  , (exact, "total >= a + b", Right ())
+  , (extended, "a == narrow", Left Nothing)
+  , (extended, "flag == a", Left Nothing)
+  , (extended, "a + b == flag", Left Nothing)
+  , (extended, "a + flag == toNat(total)", Left Nothing)
+  , (exact, "a + missing == total", Left Nothing)
+  , (exact, "a * b == total", Left Nothing)
+  , (exact, "a / b == total", Left Nothing)
+  , (exact, "a + b != total", Left Nothing)
+  , (exact, "true and a + b == total", Left Nothing)
+  , (exact, "a + b == total and a * b == total", Left Nothing)
+  ]
+  where
+    exact = "total : U64, a : U64, b : U64"
+    extended = exact <> ", narrow : U32, flag : Bool"
+    mismatch left right = Left (Just (EqualitySortMismatch left right))
+
+callableEqualityDiagnostic
+  :: Text.Text -> Text.Text -> Either (Maybe SortError) () -> Either String ()
+callableEqualityDiagnostic parameters predicate expected = do
+  source <- onlyCallable "issue-2083" $
+    "callable C(" <> parameters <> ") -> U64 { ensures " <> predicate <> "; }"
+  located <- exactlyOne "original ensures source"
+    [p | Located _ (GrammarV1CallableEnsures p) <- grammarV1CallableClauses source]
+  let actual = grammarV1CheckedSemanticCallableEnsures
+        emptyStaticContext (DeclarationKey "decl.2083.callable") source
+  case (expected, actual) of
+    (Left (Just sortError), Just (Left
+      (GrammarV1SemanticCallablePropositionFocusingError rejected
+        (FocusSortError actualError)))) ->
+          assert (rejected == located && sortError == actualError)
+            ("wrong source or ordered sorts: " <> show actual)
+    (Left Nothing, Just (Left
+      (GrammarV1SemanticCallablePropositionCheckNonCompetent rejected))) ->
+          assert (rejected == located) "generic refusal lost original source"
+    (Right (), Just (Right [checked])) ->
+          assert (checkedSemanticCallablePropositionSource checked == located)
+            "successful proposition lost original source"
+    _ -> Left ("unexpected result: " <> show actual)
