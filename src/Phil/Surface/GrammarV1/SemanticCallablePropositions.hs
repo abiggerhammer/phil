@@ -18,7 +18,7 @@ import Phil.Core.Static
   )
 import Phil.Core.Syntax (Proposition)
 import Phil.Surface.GrammarV1.CheckedProposition
-  ( grammarV1CheckedProposition
+  ( grammarV1CheckedCallableProposition
   )
 import Phil.Surface.GrammarV1.LexicalReferenceScope
   ( GrammarV1CheckedLexicalReference
@@ -184,7 +184,7 @@ checkOne staticContext semanticScope source = do
   checked <- maybe
     (Left (GrammarV1SemanticCallablePropositionCheckNonCompetent source))
     Right
-    ( grammarV1CheckedProposition
+    ( grammarV1CheckedCallableProposition
         staticContext
         (semanticCallableScopeState semanticScope)
         (locatedValue rewritten)
