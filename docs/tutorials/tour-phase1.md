@@ -355,6 +355,52 @@ Because `terminal` and `fatal` have no caller continuation, their dispatch arms 
 
 `fn` introduces the function implementation. `satisfies Identity` names the contract the checker must compare that implementation against. It is not just a comment, and it does not make the implementation correct by declaration.
 
+### Mathematical equality in callable clauses
+
+In the bounded Grammar-v1 semantic proposition checker, arithmetic in a
+clause such as `a + b` uses mathematical natural numbers (Nat), not
+machine-width wrapping arithmetic. A bare parameter `total : U64` still has
+sort UInt 64. Equality requires the operand sorts to agree; it does not
+implicitly turn a bare UInt operand into a Nat. For example, the clause
+`ensures a + b == total;` is refused. Ordered comparisons such as
+`a + b <= total` have an existing UInt-to-Nat focusing route; equality does
+not use that route.
+
+For this mathematical sum, explicitly take the value-preserving Nat view
+of the UInt operand:
+
+```phil
+callable C(total : U64, a : U64, b : U64) -> U64 {
+    ensures a + b == toNat(total);
+}
+```
+
+The same clause-level rule applies to outcome-local state:
+
+```phil
+callable C(total : U64) -> U64 {
+    outcome success T {
+        state (p : U64, q : U64);
+        ensures p + q == toNat(total);
+    }
+}
+```
+
+Both explicit equalities also check with the operands reversed. On a
+whole-clause mixed Nat/UInt equality, the semantic callable and outcome
+clause APIs retain the Core focusing diagnostic
+`EqualitySortMismatch SortNat (SortUInt 64)` (or the same sorts in reverse
+order). For the examples above, write `toNat(total)` on whichever side
+contains the bare UInt total. This is not a general repair for unsupported
+expressions, unresolved names, Bool operands or differently sized UInt
+equality, and does not relax any other checking requirement.
+
+These examples demonstrate **clause well-formedness only**. They do not
+prove that the sum equals the total, discharge range or other obligations,
+establish full callable admission, or demonstrate native execution.
+They are examples for the Grammar-v1 library clause checkers, not
+standalone runnable declarations for `philc`.
+
 ### A callable can itself be used up
 
 Some callable values are reusable; others represent a one-time action:

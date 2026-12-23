@@ -5,6 +5,7 @@ module Main (main) where
 import qualified Data.Map.Strict as Map
 import qualified Data.Text as Text
 import Phil.Core.Focusing (FocusingError (..))
+import Phil.Core.SortCheck (SortError (..))
 import Phil.Core.Static
   ( DeclarationKey (..)
   , StaticContext
@@ -44,6 +45,7 @@ import Phil.Surface.GrammarV1.Parser
 import Phil.Surface.GrammarV1.SemanticCallableOutcomePropositions
   ( GrammarV1SemanticCallableOutcomePropositionError (..)
   , grammarV1CheckedSemanticCallableOutcomeEnsures
+  , grammarV1CheckedSemanticCallableOutcomeEnsuresAfterResult
   , grammarV1CheckedSemanticCallableOutcomeObligations
   )
 import Phil.Surface.GrammarV1.SemanticCallableOutcomeState
@@ -100,7 +102,12 @@ main = do
     , test "SURF-009 outcome state slots cannot shadow callable generics"
         callableOutcomeStateCannotShadowGeneric
     ]
-  if and results then pure () else exitFailure
+  diagnosticResults <- mapM
+    (\(parameters, predicate, expected) ->
+      test ("#2083 outcome ensures (independent and AfterResult): " <> Text.unpack predicate)
+        (outcomeEqualityDiagnostic parameters predicate expected))
+    outcomeEqualityDiagnosticCases
+  if and (results <> diagnosticResults) then pure () else exitFailure
 
 test :: String -> Either String () -> IO Bool
 test label result = case result of
@@ -601,3 +608,63 @@ assert condition detail
 
 mapLeft :: (a -> b) -> Either a c -> Either b c
 mapLeft f = either (Left . f) Right
+
+outcomeEqualityDiagnosticCases :: [(Text.Text, Text.Text, Either (Maybe SortError) ())]
+outcomeEqualityDiagnosticCases =
+  [ (exact, "p + q == total", mismatch SortNat (SortUInt 64))
+  , (exact, "total == p + q", mismatch (SortUInt 64) SortNat)
+  , (exact, "p + q == toNat(total)", Right ())
+  , (exact, "toNat(total) == p + q", Right ())
+  , (extended, "p + q == narrow", mismatch SortNat (SortUInt 32))
+  , (extended, "narrow == p + q", mismatch (SortUInt 32) SortNat)
+  , (extended, "p + q == toNat(narrow)", Right ())
+  , (exact, "p == total", Right ())
+  , (exact, "p + q == total + p", Right ())
+  , (exact, "p + q <= total", Right ())
+  , (exact, "total >= p + q", Right ())
+  , (extended, "p == narrow", Left Nothing)
+  , (extended, "flag == p", Left Nothing)
+  , (extended, "p + q == flag", Left Nothing)
+  , (extended, "p + flag == toNat(total)", Left Nothing)
+  , (exact, "p + missing == total", Left Nothing)
+  , (exact, "p * q == total", Left Nothing)
+  , (exact, "p / q == total", Left Nothing)
+  , (exact, "p + q != total", Left Nothing)
+  , (exact, "true and p + q == total", Left Nothing)
+  , (exact, "p + q == total and p * q == total", Left Nothing)
+  ]
+  where
+    exact = "total : U64"
+    extended = exact <> ", narrow : U32, flag : Bool"
+    mismatch left right = Left (Just (EqualitySortMismatch left right))
+
+outcomeEqualityDiagnostic
+  :: Text.Text -> Text.Text -> Either (Maybe SortError) () -> Either String ()
+outcomeEqualityDiagnostic parameters predicate expected = do
+  source <- onlyCallable $
+    "callable C(" <> parameters <> ") -> U64 { outcome success T { state (p : U64, q : U64); ensures "
+      <> predicate <> "; } }"
+  let key = DeclarationKey "decl.2083.outcome"
+      checkBoth = [ grammarV1CheckedSemanticCallableOutcomeEnsures
+                  , grammarV1CheckedSemanticCallableOutcomeEnsuresAfterResult
+                  ]
+  located <- case
+    [p | Located _ (GrammarV1CallableOutcomeResidue (Located _ residue)) <- grammarV1CallableClauses source
+       , Located _ (GrammarV1OutcomeEnsures p) <- grammarV1OutcomeResidueClauses residue] of
+    [p] -> Right p
+    other -> Left ("unexpected ensures source inventory: " <> show other)
+  mapM_ (\check ->
+    let actual = check emptyStaticContext key source in
+    case (expected, actual) of
+      (Left (Just sortError), Just (Left
+        (GrammarV1SemanticCallableOutcomePropositionFocusingError rejected
+          (FocusSortError actualError)))) ->
+            assert (rejected == located && sortError == actualError)
+              ("wrong source or ordered sorts: " <> show actual)
+      (Left Nothing, Just (Left
+        (GrammarV1SemanticCallableOutcomePropositionCheckNonCompetent rejected))) ->
+            assert (rejected == located) "generic refusal lost original source"
+      (Right (), Just (Right [(GrammarV1SuccessOutcome, [checked])])) ->
+            assert (checkedSemanticCallablePropositionSource checked == located)
+              "successful proposition lost original source"
+      _ -> Left ("unexpected result: " <> show actual)) checkBoth

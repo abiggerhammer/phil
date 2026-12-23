@@ -15,7 +15,7 @@ import Phil.Core.Static
 import Phil.Surface.Check.Types (SurfaceState)
 import Phil.Surface.GrammarV1.BinderScope (GrammarV1LexicalScope)
 import Phil.Surface.GrammarV1.CheckedProposition
-  ( grammarV1CheckedProposition
+  ( grammarV1CheckedCallableProposition
   )
 import Phil.Surface.GrammarV1.LexicalReferenceScope
   ( GrammarV1LexicalReferenceError
@@ -231,7 +231,7 @@ checkOne staticContext lexicalScope state source = do
     (Left
       (GrammarV1SemanticCallableOutcomePropositionCheckNonCompetent source))
     Right
-    (grammarV1CheckedProposition staticContext state (locatedValue rewritten))
+    (grammarV1CheckedCallableProposition staticContext state (locatedValue rewritten))
   (proposition, focusSteps) <- mapLeft
     (GrammarV1SemanticCallableOutcomePropositionFocusingError source)
     checked
