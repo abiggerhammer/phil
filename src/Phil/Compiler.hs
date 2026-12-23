@@ -19,6 +19,12 @@ module Phil.Compiler
   , compileRunnableUnit
   , verifyRunnableSourceProjection
   , renderRunnableCompileError
+  , N1BChecked
+  , N1BRaw (..)
+  , n1bRaw
+  , n1bLLVMText
+  , compileN1BForTarget
+  , verifyN1BRaw
   ) where
 
 import Control.Monad (foldM, forM_, unless, when)
@@ -193,6 +199,211 @@ compilerTargetLLVMProfile target = case target of
     { llvmTargetTripleName = "aarch64-apple-darwin"
     , llvmTargetDataLayout = "e-m:o-i64:64-i128:128-n32:64-S128"
     }
+
+-- The experimental B1 lane has its own stage-local identities and typed
+-- operation graph. Neither existing SystemsArtifact nor LLVMArtifact can
+-- carry this graph, so prior A and v3 entry points remain disjoint.
+newtype N1BRegister = N1BRegister Int
+  deriving (Eq, Show)
+
+data N1BOperation
+  = N1BConstant N1BRegister UIntExtent Integer
+  | N1BAdd N1BRegister UIntExtent N1BRegister N1BRegister
+  | N1BSubtract N1BRegister UIntExtent N1BRegister N1BRegister
+  | N1BMultiply N1BRegister UIntExtent N1BRegister N1BRegister
+  deriving (Eq, Show)
+
+data N1BBinding = N1BBinding Text UIntExtent UIntExtent N1BRegister (Maybe Text)
+  deriving (Eq, Show)
+
+data N1BUse = N1BUse Text UIntExtent Text N1BRegister
+  deriving (Eq, Show)
+
+data N1BProgram = N1BProgram [N1BOperation] [N1BBinding] [N1BUse] UIntExtent N1BRegister
+  deriving (Eq, Show)
+
+-- Retain the source occurrence and literal value on distinct graph nodes.
+data N1BLLVMInstruction
+  = N1BLLVMConstant Text Integer
+  | N1BLLVMBinary Text ClosedUIntOperator Text Text
+  deriving (Eq, Show)
+
+data N1BLLVMModule = N1BLLVMModule CompilerTarget [N1BLLVMInstruction] Text
+  deriving (Eq, Show)
+
+data N1BRaw = N1BRaw Text N1BProgram N1BLLVMModule Text [Digest]
+  deriving (Eq, Show)
+
+newtype N1BChecked = N1BChecked N1BRaw
+  deriving (Eq, Show)
+
+n1bLLVMText :: N1BChecked -> Text
+n1bLLVMText (N1BChecked (N1BRaw _ _ _ llvm _)) = llvm
+
+n1bRaw :: N1BChecked -> N1BRaw
+n1bRaw (N1BChecked raw) = raw
+
+compileN1BForTarget :: CompilerTarget -> Text -> Text -> Either RunnableCompileError N1BChecked
+compileN1BForTarget target file source = do
+  let digest = digestText source
+  graph <- admitClosedUInt file source >>= n1bProduce digest
+  let llvm = n1bLower target graph
+      output = n1bEmit llvm
+      raw = N1BRaw "surface-to-llvm/closed-u32-ssa/v1" graph llvm output
+        [ digestText ("phil/n1b/v1/source:" <> source)
+        , digestText ("phil/n1b/v1/graph:" <> shown graph)
+        , digestText ("phil/n1b/v1/module:" <> shown llvm)
+        , digestText ("phil/n1b/v1/text:" <> output)
+        ]
+  verifyN1BRaw target file source raw
+
+verifyN1BRaw :: CompilerTarget -> Text -> Text -> N1BRaw -> Either RunnableCompileError N1BChecked
+verifyN1BRaw target file source supplied = do
+  graph@(N1BProgram instructions _ _ _ result) <- inspectClosedUInt file source >>= n1bReconstruct (digestText source)
+  let register (N1BRegister i) = Text.concat ["%","n1b",shown i]
+      row node = case node of
+        N1BConstant r _ value -> N1BLLVMConstant (register r) value
+        N1BAdd r _ a b -> N1BLLVMBinary (register r) ClosedUIntAdd (register a) (register b)
+        N1BSubtract r _ a b -> N1BLLVMBinary (register r) ClosedUIntSubtract (register a) (register b)
+        N1BMultiply r _ a b -> N1BLLVMBinary (register r) ClosedUIntMultiply (register a) (register b)
+      expectedRow item = case item of
+        N1BLLVMConstant r value -> Text.concat ["  ",r," = add i32 0, ",shown value]
+        N1BLLVMBinary r operator l q ->
+          let word = case operator of
+                ClosedUIntAdd -> "add"
+                ClosedUIntSubtract -> "sub"
+                ClosedUIntMultiply -> "mul"
+          in Text.concat ["  ",r," = ",word," i32 ",l,", ",q]
+      rows = map row instructions
+      returned = register result
+      expectedModule = N1BLLVMModule target rows returned
+      profile = compilerTargetLLVMProfile target
+      output = Text.intercalate "\n"
+        (["target datalayout = \"" <> llvmTargetDataLayout profile <> "\""
+         ,"target triple = \"" <> llvmTargetTripleName profile <> "\""
+         ,"define i32 @main() {","entry:"]
+          ++ map expectedRow rows ++ ["  ret i32 " <> returned,"}",""])
+      expected = N1BRaw "surface-to-llvm/closed-u32-ssa/v1" graph expectedModule output
+        (map (digestText . uncurry (<>))
+          [("phil/n1b/v1/source:",source),("phil/n1b/v1/graph:",shown graph)
+          ,("phil/n1b/v1/module:",shown expectedModule),("phil/n1b/v1/text:",output)])
+  unless (expected == supplied) (uintShape "closed U32 SSA evidence differs from exact original source")
+  pure (N1BChecked supplied)
+
+n1bProduce :: Digest -> UIntPlan -> Either RunnableCompileError N1BProgram
+n1bProduce digest (UIntPlan _ lets retExtent result) = do
+  (bindings,siteRows,state) <- foldM bind (Map.empty,[],(0,[],[],False)) (zip [0..] lets)
+  (returned,_,_,(_,final,reverseUses,sawBinary)) <- expression bindings (uintExprId (length lets)) result state
+  unless sawBinary (uintShape "closed U32 SSA requires at least one binary operator")
+  requireUIntCompletion
+  pure (N1BProgram (reverse final) (reverse siteRows) (reverse reverseUses) retExtent returned)
+  where
+    bind (bindings,siteRows,state) (i,UIntLet stmt nameSite name rhs) = do
+      when (Map.member name bindings) (uintError (ClosedUIntDuplicate name))
+      (resultId,value,direct,next) <- expression bindings (uintExprId i) rhs state
+      pure (Map.insert name (resultId,value) bindings,
+        N1BBinding name stmt nameSite resultId direct:siteRows,next)
+    expression bindings identity (UIntExpr location node) (i,ops,uses,flag) = case node of
+      UIntNumber digits -> do
+        value <- uintLiteral identity location digits
+        let r = N1BRegister i
+        pure (r,value,Nothing,(i+1,N1BConstant r location value:ops,uses,flag))
+      UIntName name -> case Map.lookup name bindings of
+        Nothing -> uintError (ClosedUIntUnbound identity name)
+        Just (r,value) -> pure (r,value,Just name,(i,ops,N1BUse identity location name r:uses,flag))
+      UIntGroup inner -> expression bindings (identity <> "G") inner (i,ops,uses,flag)
+      UIntBin operator _ spelling left right -> do
+        (l,lval,_,afterLeft) <- expression bindings (identity <> "L") left (i,ops,uses,flag)
+        (r,rval,_,(n,afterRight,finalUses,_)) <- expression bindings (identity <> "R") right afterLeft
+        let out = N1BRegister n
+            sourceKey = "n1b:" <> unDigest digest
+            site = UInt.PlainUIntArithmeticSite
+              (ObligationId (sourceKey <> ":" <> identity))
+              ("component.main/" <> identity <> "/" <> extentText spelling)
+              (sourceKey <> ":component.main")
+              ("before-ssa-projection:" <> identity)
+            op = case operator of
+              UInt.UIntAdd -> N1BAdd
+              UInt.UIntSubtract -> N1BSubtract
+              UInt.UIntMultiply -> N1BMultiply
+        value <- checkUIntMath identity location spelling operator lval rval site
+        pure (out,value,Nothing,(n+1,op out spelling l r:afterRight,finalUses,True))
+
+n1bReconstruct :: Digest -> UIntPlan -> Either RunnableCompileError N1BProgram
+n1bReconstruct digest (UIntPlan _ bindings returnStatement terminal) = do
+  (operations,result,binderRows,useRows) <- statements 0 0 [] bindings
+  unless (any binary operations) (uintShape "closed U32 SSA requires at least one binary operator")
+  requireUIntCompletion
+  pure (N1BProgram operations binderRows useRows returnStatement result)
+  where
+    statements :: Int -> Int -> [(Text,(N1BRegister,Integer))] -> [UIntLet]
+      -> Either RunnableCompileError ([N1BOperation],N1BRegister,[N1BBinding],[N1BUse])
+    binary (N1BConstant _ _ _) = False
+    binary _ = True
+    statements n next env remaining = case remaining of
+      [] -> do
+        (result,_,_,ops,uses,_) <- walk next env (Text.concat ["s",shown n,":r"]) terminal
+        pure (ops,result,[],uses)
+      UIntLet statement binder name rhs : more -> do
+        when (any ((== name) . fst) env) (uintError (ClosedUIntDuplicate name))
+        (ref,value,alias,ops,uses,after) <- walk next env (Text.concat ["s",shown n,":r"]) rhs
+        (rest,result,binderRows,useRows) <- statements (n+1) after ((name,(ref,value)):env) more
+        pure (ops ++ rest,result,N1BBinding name statement binder ref alias:binderRows,uses ++ useRows)
+    walk next env identity (UIntExpr occurrence node) = case node of
+      UIntNumber spelling -> do
+        value <- uintLiteral identity occurrence spelling
+        let ref = N1BRegister next
+        pure (ref,value,Nothing,[N1BConstant ref occurrence value],[],next+1)
+      UIntName name -> case lookup name env of
+        Nothing -> uintError (ClosedUIntUnbound identity name)
+        Just (ref,value) -> pure (ref,value,Just name,[],[N1BUse identity occurrence name ref],next)
+      UIntGroup child -> walk next env (Text.snoc identity 'G') child
+      UIntBin operator _ spanOfOperator lhs rhs -> do
+        (leftId,left,_,leftOps,leftUses,afterLeft) <- walk next env (Text.snoc identity 'L') lhs
+        (rightId,right,_,rightOps,rightUses,afterRight) <- walk afterLeft env (Text.snoc identity 'R') rhs
+        let out = N1BRegister afterRight
+            scope = Text.concat ["n1b:",unDigest digest]
+            site = UInt.PlainUIntArithmeticSite
+              { UInt.plainUIntArithmeticObligationId = ObligationId (Text.intercalate ":" [scope,identity])
+              , UInt.plainUIntArithmeticOrigin = Text.intercalate "/" ["component.main",identity,extentText spanOfOperator]
+              , UInt.plainUIntArithmeticScope = Text.intercalate ":" [scope,"component.main"]
+              , UInt.plainUIntArithmeticRequiredPoint = Text.append "before-ssa-projection:" identity
+              }
+            op = case operator of
+              UInt.UIntAdd -> N1BAdd out spanOfOperator leftId rightId
+              UInt.UIntSubtract -> N1BSubtract out spanOfOperator leftId rightId
+              UInt.UIntMultiply -> N1BMultiply out spanOfOperator leftId rightId
+        value <- checkUIntMath identity occurrence spanOfOperator operator left right site
+        pure (out,value,Nothing,leftOps ++ rightOps ++ [op],leftUses ++ rightUses,afterRight+1)
+
+n1bLower :: CompilerTarget -> N1BProgram -> N1BLLVMModule
+n1bLower target (N1BProgram operations _ _ _ returned) =
+  N1BLLVMModule target (map lower operations) (ref returned)
+  where
+    ref (N1BRegister n) = "%n1b" <> shown n
+    lower node = case node of
+      N1BConstant r _ value -> N1BLLVMConstant (ref r) value
+      N1BAdd r _ l q -> b ClosedUIntAdd r l q
+      N1BSubtract r _ l q -> b ClosedUIntSubtract r l q
+      N1BMultiply r _ l q -> b ClosedUIntMultiply r l q
+    b operator r l q = N1BLLVMBinary (ref r) operator (ref l) (ref q)
+
+n1bEmit :: N1BLLVMModule -> Text
+n1bEmit (N1BLLVMModule target operations result) =
+  let profile = compilerTargetLLVMProfile target
+  in Text.unlines
+       (["target datalayout = \"" <> llvmTargetDataLayout profile <> "\""
+        ,"target triple = \"" <> llvmTargetTripleName profile <> "\""
+        ,"define i32 @main() {","entry:"]
+        ++ map emit operations ++ ["  ret i32 " <> result,"}"])
+  where
+    emit item = case item of
+      N1BLLVMConstant r value -> "  " <> r <> " = add i32 0, " <> shown value
+      N1BLLVMBinary r operator lhs rhs ->
+        "  " <> r <> " = " <> mnemonic operator <> " i32 " <> lhs <> ", " <> rhs
+    mnemonic ClosedUIntAdd = "add"
+    mnemonic ClosedUIntSubtract = "sub"
+    mnemonic ClosedUIntMultiply = "mul"
 
 data LoweredBody = LoweredBody
   { loweredValues :: Map.Map ValueId SystemsValue
