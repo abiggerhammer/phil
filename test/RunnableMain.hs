@@ -8,7 +8,7 @@ import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Numeric (showHex)
-import Phil.Assurance (Digest (..))
+import Phil.Assurance (Digest (..), digestText)
 import Phil.Compiler
 import Phil.Core.Scalar
   ( ScalarLiteral (ScalarUIntLiteral)
@@ -72,6 +72,9 @@ main = do
     , test "closed U32 arithmetic positive range and grouping fixtures" arithPositiveCorpus
     , test "closed U32 arithmetic rejects range, syntax and erased argument fixtures" arithNegativeCorpus
     , test "semicolon alone selects the closed U32 route without admitting canonical Unit" operatorFreeDispatch
+    , test "experimental closed U32 SSA realizes binary instructions and rejects mutated evidence" n1bOrderedAndRefusals
+    , test "closed U32 SSA verifier independently refuses graph and module substitutions" n1bIndependentLayerRefusals
+    , test "closed U32 SSA refuses unused and subsequently repaired out-of-range intermediates" n1bIntermediateRangeRefusals
     , test "closed U32 parse guidance preserves accepted syntax and typed refusals" closedParseGuidance
     , test "closed U32 rejects unsupported headers and multiple components" closedHeaderRefusals
     , test "same-result legacy and arithmetic artifacts cannot cross the source route gate" closedSwapRefusals
@@ -1006,3 +1009,114 @@ test :: String -> Bool -> IO Bool
 test label passed = do
   putStrLn ((if passed then "PASS: " else "FAIL: ") <> label)
   pure passed
+
+n1bOrderedAndRefusals :: Bool
+n1bOrderedAndRefusals =
+  case compileN1BForTarget linux file source of
+    Right checked ->
+      let llvm = n1bLLVMText checked
+          N1BRaw tag graph ir bytes commitments = n1bRaw checked
+          refuses raw candidate = case verifyN1BRaw linux file candidate raw of
+            Left _ -> True
+            Right _ -> False
+          rejects candidate = case compileN1BForTarget linux file candidate of
+            Left _ -> True
+            Right _ -> False
+          tampered = Text.replace "sub i32" "sub nuw i32" bytes
+          rebound = take 3 commitments ++ [digestText ("phil/n1b/v1/text:" <> tampered)]
+          legacyOK = case compileRunnable file bindingSource of
+            Right _ -> True
+            Left _ -> False
+          oldCanonicalOK = case compileRunnable file (arithSource "return 42;") of
+            Right _ -> True
+            Left _ -> False
+      in expectedHeader ++ exactBody == Text.lines llvm
+        && verifyN1BRaw linux file source (n1bRaw checked) == Right checked
+        && refuses (N1BRaw tag graph ir tampered rebound) source
+        && refuses (N1BRaw tag graph ir bytes (drop 1 commitments)) source
+        && refuses (N1BRaw "surface-to-systems/runnable-main/closed-u32-arithmetic/v1" graph ir bytes commitments) source
+        && refuses (N1BRaw "surface-to-systems/runnable-main/v3" graph ir bytes commitments) source
+        && (case verifyN1BRaw CompilerTargetAArch64AppleDarwin file source (n1bRaw checked) of
+              Left _ -> True
+              Right _ -> False)
+        && refuses (n1bRaw checked) (arithSource "let x=7-3; let y=x; return (x+x)*3;")
+        && all (rejects . arithSource) ["return 42;", "return 4294967295+1;", "return 7/3;", "return 0-1;"]
+        && rejects bindingSource && legacyOK && oldCanonicalOK
+    Left _ -> False
+  where
+    linux = CompilerTargetX86_64UnknownLinuxGNU
+    file = "n1b.phil"
+    source = arithSource "let x=7-3; let y=x; return (y+x)*3;"
+    expectedHeader =
+      [ "target datalayout = \"e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128\""
+      , "target triple = \"x86_64-unknown-linux-gnu\""
+      ]
+    exactBody =
+      [ "define i32 @main() {"
+      , "entry:"
+      , "  %n1b0 = add i32 0, 7"
+      , "  %n1b1 = add i32 0, 3"
+      , "  %n1b2 = sub i32 %n1b0, %n1b1"
+      , "  %n1b3 = add i32 %n1b2, %n1b2"
+      , "  %n1b4 = add i32 0, 3"
+      , "  %n1b5 = mul i32 %n1b3, %n1b4"
+      , "  ret i32 %n1b5"
+      , "}"
+      ]
+
+-- Keep source and the other layers at the original subject's bytes. Both
+-- replacements are independently compiled legal artifacts; only the selected
+-- layer and its digest change, not the source digest or textual output.
+n1bIndependentLayerRefusals :: Bool
+n1bIndependentLayerRefusals =
+  graphOnly && moduleOnly
+  where
+    linux = CompilerTargetX86_64UnknownLinuxGNU
+    file = "n1b-layers.phil"
+    refuses original raw = case verifyN1BRaw linux file original raw of
+      Left _ -> True
+      Right _ -> False
+    accepts original checked =
+      verifyN1BRaw linux file original (n1bRaw checked) == Right checked
+    graphSubject = arithSource "let a=7; let b=7; return a-3;"
+    graphVariant = arithSource "let a=7; let b=7; return b-3;"
+    moduleSubject = arithSource "let a=9-5; let b=6-2; return a-b;"
+    moduleVariant = arithSource "let a=9-5; let b=6-2; return b-a;"
+    graphOnly = case
+      (compileN1BForTarget linux file graphSubject, compileN1BForTarget linux file graphVariant) of
+      (Right original,Right alternate) -> case (n1bRaw original,n1bRaw alternate) of
+        (N1BRaw tag graph llvm text [sourceDigest,graphDigest,moduleDigest,textDigest],
+         N1BRaw _ otherGraph _ _ [_,otherGraphDigest,_,_]) ->
+          let rebound = digestText ("phil/n1b/v1/graph:" <> Text.pack (show otherGraph))
+          in accepts graphSubject original && accepts graphVariant alternate
+            && graph /= otherGraph && rebound /= graphDigest && rebound == otherGraphDigest
+            && refuses graphSubject
+                 (N1BRaw tag otherGraph llvm text [sourceDigest,rebound,moduleDigest,textDigest])
+        _ -> False
+      _ -> False
+    -- Equal intermediate values make both subtraction orders representable,
+    -- but the distinct computed registers must not be interchanged.
+    moduleOnly = case
+      (compileN1BForTarget linux file moduleSubject, compileN1BForTarget linux file moduleVariant) of
+      (Right original,Right alternate) -> case (n1bRaw original,n1bRaw alternate) of
+        (N1BRaw tag graph llvm text [sourceDigest,graphDigest,moduleDigest,textDigest],
+         N1BRaw _ _ otherLLVM _ [_,_,otherModuleDigest,_]) ->
+          let rebound = digestText ("phil/n1b/v1/module:" <> Text.pack (show otherLLVM))
+          in accepts moduleSubject original && accepts moduleVariant alternate
+            && llvm /= otherLLVM && rebound /= moduleDigest && rebound == otherModuleDigest
+            && refuses moduleSubject
+                 (N1BRaw tag graph otherLLVM text [sourceDigest,graphDigest,rebound,textDigest])
+        _ -> False
+      _ -> False
+
+n1bIntermediateRangeRefusals :: Bool
+n1bIntermediateRangeRefusals =
+  rejects "let ignored=4294967295+1; return 0+0;"
+    && rejects "return (4294967295+1)-1;"
+  where
+    rejects body = case compileN1BForTarget CompilerTargetX86_64UnknownLinuxGNU
+      "n1b-intermediate.phil" (arithSource body) of
+        Left (RunnableClosedUIntError
+          (ClosedUIntOperation _ _ _ ClosedUIntAdd 4294967295 1 4294967296
+            (ClosedUIntResultOutOfRange 32 4294967296))) -> True
+        _ -> False
