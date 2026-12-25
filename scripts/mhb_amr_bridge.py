@@ -9,8 +9,8 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 import mhb_amr_admission as a
 import mhb_atc_worker_broker as w
 from mhb_atc_reconcile import candidate as candidate_record
-from mhb_atc_admit import machine_record
-from mhb_atc_stage import parse_intent
+from mhb_atc_admit import branch_history, machine_record
+from mhb_atc_stage import commit_summary, parse_intent
 
 ROOT=Path(__file__).resolve().parents[1]
 LANES={"proof-audit","rocq-refinement","impl-audit","p8-representation","p9-evidence"}
@@ -108,10 +108,21 @@ def check_policy(api,p):
     # Omitted bypass fields rely on the explicit owner-adopted revision pins;
     # activation requires unredacted readback and a freeze outside this code.
 
-def candidate_issue(api,record,*,closed=False):
-    row=api.get(repo_path()+"/issues/"+str(record["issue"]))
+def candidate_issue(api,issue,*,closed=False):
+    row=api.get(repo_path()+"/issues/"+str(issue))
     projection=candidate_record({**row,"state":"open"}) if closed else candidate_record(row)
-    must(row["state"]==("closed" if closed else "open") and projection["state"]=="atc: admitted" and projection["branch"]==record["staged"].removeprefix("refs/heads/") and projection["head_sha"]==record["head"] and projection["lane"]==record["lane"],"BRIDGE_CANDIDATE_RECEIPT")
+    must(row["state"]==("closed" if closed else "open") and projection["state"]=="atc: admitted" and projection["issue"]==issue,"BRIDGE_CANDIDATE_RECEIPT")
+    return projection
+
+def admitted_record(api,pr,lane,head,legacy=(),*,closed=False):
+    # Derive the expected text from the linked bot issue, never the PR itself.
+    issue=a.parse_source(pr["head"]["ref"],lane,head)
+    if issue is None:
+        return a.binding(pr,lane,head,legacy,closed=closed)
+    item=candidate_issue(api,issue,closed=closed)
+    record=a.binding(pr,lane,head,legacy,closed=closed,summary=item["summary"])
+    must(record["staged"]=="refs/heads/"+item["branch"] and item["head_sha"]==head and item["lane"]==lane,"BRIDGE_CANDIDATE_RECEIPT")
+    return record
 
 def check_paths(paths,approved):
     w.check_paths(paths)
@@ -131,9 +142,8 @@ def choose_intent(api,p,main):
         if a.parse_source(source,lane,sha) is None and not a.legacy_match(p["legacy_subjects"],row["number"],lane,sha,source):continue
         pr=api.get(repo_path()+"/pulls/"+str(row["number"]))
         if pr["draft"] or pr["base"]["sha"]!=main:continue
-        record=a.binding(pr,lane,sha,p["legacy_subjects"])
+        record=admitted_record(api,pr,lane,sha,p["legacy_subjects"])
         if record["staged"]:
-            candidate_issue(api,record)
             must(get_ref(api,record["staged"])==sha,"BRIDGE_STAGED_DRIFT")
         must(get_ref(api,source)==sha,"BRIDGE_HEAD_DRIFT")
         target=f"refs/heads/hamster/merge/{lane}/pr-{pr['number']}/{sha}"
@@ -154,21 +164,21 @@ def choose_stage(api,p,main):
         if not proposals:continue
         stages=refs(api,f"refs/heads/hamster/staged/{lane}/")
         history=api.pages(repo_path()+"/issues?state=all",limit=5000)
+        by_branch=branch_history(history)
         if any(x["state"]=="open" and "lane: "+lane in [z["name"] for z in x["labels"]] and ("atc: staged" in [z["name"] for z in x["labels"]] or "atc: admitting" in [z["name"] for z in x["labels"]] or "atc: admitted" in [z["name"] for z in x["labels"]]) for x in history):continue
         if stages:
             closed_prs=api.pages(repo_path()+"/pulls?state=closed&base=main",limit=5000)
             ok=True
             for stage,head in stages.items():
                 branch=stage.removeprefix("refs/heads/")
-                issues=[x for x in history if "pull_request" not in x and x["title"]=="ATC candidate: "+branch]
+                issues=[x for x in by_branch.get(branch,()) if "pull_request" not in x]
                 if len(issues)!=1 or issues[0]["state"]!="closed":ok=False;break
                 ident=issues[0]["number"]
                 admitted=f"hamster/admitted/atc-{ident}-{lane}-{head}"
                 matches=[x for x in closed_prs if x["head"]["ref"]==admitted]
                 if len(matches)!=1:ok=False;break
                 try:
-                    record=a.binding(api.get(repo_path()+"/pulls/"+str(matches[0]["number"])),lane,head,closed=True)
-                    candidate_issue(api,record,closed=True)
+                    record=admitted_record(api,api.get(repo_path()+"/pulls/"+str(matches[0]["number"])),lane,head,closed=True)
                     must(record["staged"]==stage and get_ref(api,record["source"])==head,"STAGE_HISTORY_DRIFT")
                 except ValueError:ok=False;break
             if not ok:
@@ -179,7 +189,7 @@ def choose_stage(api,p,main):
             must(ref=="refs/heads/"+b["source_ref"],"PROPOSAL_REF")
             stage="refs/heads/"+b["staged_branch"]
             if stage in stages:continue
-            if any(x["title"]=="ATC candidate: "+b["staged_branch"] for x in history):continue
+            if b["staged_branch"] in by_branch:continue
             options.append((b,ref,stage,head))
         if len(options)!=1:
             if options:print(json.dumps({"state":"HOLD","lane":lane,"diagnosis":"MULTIPLE_FRESH_PROPOSALS"}))
@@ -223,7 +233,7 @@ def prepare_git(plan,p,d):
     paths=git(env,cwd,"diff","--no-renames","--name-only","-z",main,head)
     check_paths(paths,p["lanes"][plan["lane"]]["allowed_paths"])
     w.check_raw_modes(git(env,cwd,"diff","--raw","--no-renames","--abbrev=40","-z",main,head),paths)
-    return cwd
+    return cwd,paths
 
 def plan_now(api,p):
     main=os.environ["MAIN_SHA"]
@@ -237,19 +247,22 @@ def publish(api,p,plan):
     audience=Api(token).get("/installation/repositories")
     must(audience["total_count"]==1 and len(audience["repositories"])==1 and audience["repositories"][0]["id"]==a.REPO_ID and audience["repositories"][0]["full_name"]==a.REPO,"WORKER_TOKEN_AUDIENCE")
     with tempfile.TemporaryDirectory(prefix="amr-bridge-") as tmp:
-        d=Path(tmp);cwd=prepare_git(plan,p,d)
+        d=Path(tmp);cwd,paths=prepare_git(plan,p,d)
+        target=plan["target"];head=plan["head"]
+        if plan["kind"]=="stage":
+            message=git(git_env(),cwd,"show","-s","--format=%B",head).decode("utf-8","replace")
+            summary=commit_summary(message,paths[:-1].decode("utf-8").split("\0"))
+            receipt=parse_intent(target.removeprefix("refs/heads/"),head,head,summary=summary)
         must(plan_now(api,p)==plan,"BRIDGE_PLAN_DRIFT")
         # No credentials on argv, in config, or in a remote URL.
         ask=d/"ask";ask.write_text('#!/bin/sh\ncase "$1" in *Username*) printf "%s\\n" x-access-token;; *Password*) printf "%s\\n" "$AMR_TOKEN";; *) exit 1;; esac\n');ask.chmod(0o700)
         env={**git_env(),"GIT_ASKPASS":str(ask),"AMR_TOKEN":token}
-        target=plan["target"];head=plan["head"]
         out=git(env,cwd,"-c","protocol.https.allow=always","push","--porcelain","--force-with-lease="+target+":","https://github.com/"+a.REPO+".git",head+":"+target)
         must(out.decode().splitlines()==["To https://github.com/"+a.REPO+".git",f"*\t{head}:{target}\t[new branch]","Done"],"REF_CREATE_ACK_UNRESOLVED")
         must(get_ref(api,target)==head,"REF_CREATE_READBACK")
         if plan["kind"]=="stage":
-            receipt=parse_intent(target.removeprefix("refs/heads/"),head,head)
             row=api.call(repo_path()+"/issues",{"title":receipt["title"],"body":receipt["body"],"labels":["atc: staged","lane: "+plan["lane"]]})[0]
-            must(row["title"]==receipt["title"] and machine_record(row)["head_sha"]==head and candidate_record(row)["state"]=="atc: staged","STAGE_ISSUE_ACK")
+            must(row["title"]==receipt["title"] and machine_record(row)==receipt and candidate_record(row)["state"]=="atc: staged","STAGE_ISSUE_ACK")
         print(json.dumps({"state":"PUBLISHED","kind":plan["kind"],"ref":target,"head":head,"merge_attempted":False}))
 
 def main():

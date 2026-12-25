@@ -90,7 +90,40 @@ oldest candidate by UTC enqueue time with deterministic tie-breaking.
 Unknown states, invalid SHAs, duplicate branch identities and naive timestamps
 fail closed. It neither grants clearance nor contacts GitHub.
 
-## Opt-in durable staging (new, inactive for Phase 1)
+## Writing a candidate issue and pull request
+
+Write the subject of the last commit as the PR title. Name the behavior being
+changed, tested or proved. In the first paragraph, explain why the change
+matters and give a concrete case. Leave lane names, queue status and commit
+IDs to the publisher. For example, a worker adding arithmetic tests could use
+
+    Add regression tests for U32 arithmetic boundaries and operand identity
+
+    Distinct bindings with equal values must keep their identities. Subtraction
+    must preserve operand order. The compiler and verifier must reject the first
+    overflow or underflow even if later arithmetic brings the value back in range.
+
+    Issue-title: Test operand ordering and intermediate overflow in U32 arithmetic
+    Refs: #2075
+
+Both trailers are optional. The issue uses the same subject by default.
+For a proof, one subject can serve both purposes, for example
+**Prove that U32 evaluation reports the first out-of-range operation**.
+The PR links back to the staging issue. The optional work item is linked
+without closing it.
+
+Use short plain text (up to 100 characters per title and 600 for the first
+paragraph). Unsupported formatting, mentions or missing text fall back to
+file information where available. This adds no review or qualification step.
+
+The production bridge reads the verified commit before publishing. The
+issue stores its display text, branch, lane and SHA under **Integration
+metadata**. Admission, inventory, recovery and the merge bridge reconstruct
+the expected PR from that record. Existing V1 issues retain the V1 PR format.
+Leave published records intact. Reusing an editorial title is fine because
+the queue identifies a submission by its staged branch.
+
+## Opt-in durable staging by repository dispatch
 
 A worker can prepare a branch under:
 
@@ -105,7 +138,7 @@ branch with event_type 'mhb-atc-stage' and a client_payload consisting of:
 
 The workflow in .github/workflows/mhb-atc-stage.yml runs trusted main-branch
 code, compares the supplied SHA with the live GitHub branch head, and creates
-or updates one open issue titled "ATC candidate: <branch>" with labels
+or updates one open issue for the staged branch with labels
 "atc: staged" and "lane: <lane>". The issue's original creation timestamp
 is the durable FIFO enqueue time. An update to the same branch preserves
 that timestamp, but replaces the recorded exact head SHA. A closed issue
@@ -132,8 +165,8 @@ candidate. The issue registry is opt-in and does not automatically scan
 hamster branches or change any of the three existing Phase 1 lanes.
 
 Operational limitations to address before live adoption: test repeated
-dispatch idempotence against the actual GitHub issue search response,
-bound the issue-search result set, add retry/backoff for rate-limit or
+dispatch idempotence against the paginated GitHub issue history,
+add retry/backoff for rate-limit or
 transient API failures, define cancellation/supersession behavior, and
 ensure a global atomic admission decision across multiple queued issues.
 

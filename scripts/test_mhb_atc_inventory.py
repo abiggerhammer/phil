@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mhb_atc_stage import parse_intent
+from mhb_atc_stage import commit_summary, parse_intent
 from mhb_atc_immutable import contract
 from mhb_atc_inventory import validate_inventory, enumerate_refs
 
@@ -53,6 +53,25 @@ def check(refs, issues, prs):
 
 
 class InventoryTests(unittest.TestCase):
+    def test_legacy_and_readable_receipts_share_a_namespace(self):
+        summary = commit_summary("Test parser\n\nReject incomplete input.", [])
+        row = issue()
+        receipt = parse_intent(BRANCH, A, A, summary=summary)
+        row.update(title=receipt["title"], body=receipt["body"])
+        pull = pr()
+        binding = contract(1701, "mhb-atc", BRANCH, A, REPO, summary=summary)
+        pull.update(title=binding["title"], body=binding["body"])
+        result = check([ref(), ref(1703, OTHER, B)],
+                       [row, issue(1703, OTHER, B, "closed", None)],
+                       [pull, pr(1704, 1703, OTHER, B, "closed")])
+        self.assertEqual(result["closed_history"][0]["issue"], 1703)
+        self.assertEqual(result["active_refs"][0]["issue"], 1701)
+        for bad in (pr(), dict(pull, title="Different title"),
+                    dict(pull, body=pull["body"].replace(A, B)),
+                    dict(pull, body=pull["body"].replace("incomplete", "valid"))):
+            with self.assertRaises(ValueError):
+                check([ref()], [row], [bad])
+
     def test_empty_namespace_is_verified_clear(self):
         x = check([], [], [])
         self.assertTrue(x["admission_clear"])

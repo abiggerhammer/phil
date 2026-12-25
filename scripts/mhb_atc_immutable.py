@@ -13,6 +13,7 @@ import re
 import sys
 from pathlib import Path
 
+from mhb_amr_admission import admission_text
 from mhb_atc_stage import parse_intent
 
 ADMITTED_PREFIX = "hamster/admitted/"
@@ -21,7 +22,7 @@ SHA = re.compile(r"[a-f0-9]{40}\Z")
 REPO = re.compile(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+\Z")
 
 
-def contract(issue: int, lane: str, staged: str, sha: str, repo: str) -> dict:
+def contract(issue: int, lane: str, staged: str, sha: str, repo: str, *, summary=None) -> dict:
     if type(issue) is not int or issue < 1 or not isinstance(repo, str) or not REPO.fullmatch(repo):
         raise ValueError("invalid candidate number or repository")
     if not isinstance(sha, str) or not SHA.fullmatch(sha):
@@ -30,22 +31,7 @@ def contract(issue: int, lane: str, staged: str, sha: str, repo: str) -> dict:
     if parsed["lane"] != lane:
         raise ValueError("lane does not match staged branch")
     admitted = f"{ADMITTED_PREFIX}atc-{issue}-{lane}-{sha}"
-    title = f"MHB-ATC immutable admission: {lane} / {issue}"
-    body = "\n".join([
-        "MHB-ATC admitted immutable exact-head candidate; this PR is **not** merge clearance.",
-        "",
-        f"- Candidate issue: #{issue}",
-        f"- Lane: {lane}",
-        f"- Staged branch: {staged}",
-        f"- Admitted branch: {admitted}",
-        f"- Exact registered head: {sha}",
-        f"- Base repository: {repo}",
-        "- Base branch: main",
-        "- Publisher: dedicated MHB-ATC GitHub App",
-        "",
-        "Required CI checks and independent merge clearance remain mandatory.",
-        "",
-    ])
+    title, body = admission_text(issue, lane, staged, admitted, sha, repo, summary)
     return {"candidate_issue": issue, "lane": lane, "staged_branch": staged,
             "admitted_branch": admitted, "head_sha": sha, "repo": repo,
             "title": title, "body": body}
@@ -241,6 +227,8 @@ def _args():
         s.add_argument("--staged", required=True)
         s.add_argument("--sha", required=True)
         s.add_argument("--repo", required=True)
+        if name in ("contract", "verify-pr"):
+            s.add_argument("--plan-json")
         if name == "ref":
             s.add_argument("--refs", required=True)
             s.add_argument("--expect", choices=["absent", "present"], required=True)
@@ -275,7 +263,17 @@ def main() -> int:
             bot = json.load(f)
         result = verified_publisher(app, bot, args.app_slug, args.app_id)
     else:
-        binding = contract(args.issue, args.lane, args.staged, args.sha, args.repo)
+        summary = None
+        if getattr(args, "plan_json", None):
+            with open(args.plan_json, encoding="utf-8") as f:
+                plan = json.load(f)
+            if (plan["decision"] != "would-admit" or
+                (plan["candidate_issue"], plan["lane"], plan["branch"], plan["head_sha"])
+                    != (args.issue, args.lane, args.staged, args.sha)):
+                raise ValueError("presentation does not match admission plan")
+            summary = plan.get("summary")
+        binding = contract(args.issue, args.lane, args.staged, args.sha, args.repo,
+                           summary=summary)
         if args.command == "contract":
             result = binding
         elif args.command == "ref":

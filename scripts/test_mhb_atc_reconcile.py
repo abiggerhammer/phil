@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mhb_atc_stage import parse_intent
+from mhb_atc_stage import commit_summary, parse_intent
 from mhb_atc_reconcile import ADMITTING_LABEL, plan as production_plan
 from mhb_atc_immutable import contract
 from mhb_atc_admit import ACTIVE_LABEL, STAGED_LABEL
@@ -75,6 +75,16 @@ def plan(issues, prs, repo, now, *, refs_override=None):
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_release_readable_receipt_only_with_matching_summary(self):
+        summary = commit_summary("Test parser\n\nReject incomplete input.", [])
+        receipt = parse_intent(BRANCH, A, A, summary=summary)
+        row = dict(issue(), title=receipt["title"], body=receipt["body"])
+        binding = contract(1701, "mhb-atc", BRANCH, A, REPO, summary=summary)
+        pull = dict(pr(), title=binding["title"], body=binding["body"])
+        self.assertEqual(plan([row], [pull], REPO, NOW)["action"], "release")
+        with self.assertRaises(ValueError):
+            plan([row], [pr()], REPO, NOW)
+
     def test_release_after_close(self):
         r = plan([issue()], [pr()], REPO, NOW)
         self.assertEqual(r["action"], "release")

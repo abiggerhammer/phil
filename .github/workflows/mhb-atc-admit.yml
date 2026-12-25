@@ -154,7 +154,7 @@ jobs:
           branch="$(jq -r '.branch' /tmp/atc-plan.json)"
           expected="$(jq -r '.head_sha' /tmp/atc-plan.json)"
 
-          python3 scripts/mhb_atc_immutable.py contract \
+          python3 scripts/mhb_atc_immutable.py contract --plan-json /tmp/atc-plan.json \
             --issue "$issue" --lane "$lane" \
             --staged "$branch" --sha "$expected" --repo "$GH_REPO" \
             > /tmp/atc-binding.json
@@ -226,7 +226,7 @@ jobs:
             --title "$title" --body-file /tmp/atc-pr-body.md)"
           number="$(gh pr view "$url" --repo "$GH_REPO" --json number --jq .number)"
           gh api "repos/$GH_REPO/pulls/$number" > /tmp/atc-created-pr.json
-          python3 scripts/mhb_atc_immutable.py verify-pr \
+          python3 scripts/mhb_atc_immutable.py verify-pr --plan-json /tmp/atc-plan.json \
             --issue "$issue" --lane "$lane" --staged "$branch" \
             --sha "$expected" --repo "$GH_REPO" \
             --publisher-json /tmp/atc-publisher-identity.json \

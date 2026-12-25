@@ -88,12 +88,12 @@ def validate_inventory(refs: list, issues: list, prs: list,
             issue.get("title") is None):
             raise ValueError("protected ref points to noncanonical/untrusted issue")
         record = machine_record(issue)
-        if (issue["title"] != "ATC candidate: " + record["branch"] or
+        if (issue["title"] != record["title"] or
             record["lane"] != entry["lane"] or
             record["head_sha"] != entry["head_sha"]):
             raise ValueError("original staged issue identity disagrees with admitted ref")
         bound = contract(entry["issue"], entry["lane"], record["branch"],
-                         entry["head_sha"], repo)
+                         entry["head_sha"], repo, summary=record.get("summary"))
         if bound["admitted_branch"] != entry["branch"]:
             raise ValueError("protected ref does not match candidate binding")
         matches = pr_by_ref[entry["branch"]]
