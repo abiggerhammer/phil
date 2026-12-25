@@ -23,3 +23,18 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/ci/rocq-refinement-preflight.py
+
+  primitive-kind-pilot-production-preflight:
+    if: startsWith(github.ref, 'refs/heads/hamster/rocq-preflight/primitive-generic-kind-pilot')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: haskell-actions/setup@v2
+        with:
+          ghc-version: '9.6.7'
+          cabal-version: 'latest'
+      - name: Build ordinary regression substrate
+        run: cabal build all --enable-tests
+      - name: Strict actual production pilot and isolated refusal control
+        run: bash scripts/ci/check-primitive-generic-kind-pilot.sh
