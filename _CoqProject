@@ -1,6 +1,7 @@
 -Q proof/Phil Phil
 proof/Phil/Core/Syntax.v
 proof/Phil/Core/Scalar.v
+proof/Phil/Core/NumericSemantics.v
 proof/Phil/Core/Session.v
 proof/Phil/Core/Context.v
 proof/Phil/Core/Process.v
@@ -20,6 +21,7 @@ proof/Phil/Surface/Checking.v
 proof/Phil/Surface/ScopeJoin.v
 proof/Phil/Surface/FreshOwnership.v
 proof/Phil/Surface/SystemsProjection.v
+proof/Phil/Surface/ClosedU32TraversalAgreement.v
 proof/Phil/Assurance/Manifest.v
 proof/Phil/Assurance/EvidenceUse.v
 proof/Phil/Systems/Identity.v
