@@ -88,6 +88,9 @@ main = do
     , test "closed U32 SSA retains immediate alias lineage even when register roots agree" n1bImmediateAliasReplay
     , test "closed U32 rejects duplicate and forward binders before later arithmetic failures" n1bBindingOrderRefusals
     , test "closed U32 independently pins equal high-bit computed operands in projection and SSA" closedComputedOperandOrder
+    , test "closed U32 distinguishes escaped Unicode binders from literal escape spellings" closedEscapedBinderIdentity
+    , test "closed U32 preserves padded decimal spelling and checks mathematical boundaries" closedPaddedDecimalBoundary
+    , test "closed U32 subtracts across the signed boundary without signed comparison or zero repair" closedSignedBoundaryOrder
     , test "closed U32 parse guidance preserves accepted syntax and typed refusals" closedParseGuidance
     , test "closed U32 rejects unsupported headers and multiple components" closedHeaderRefusals
     , test "same-result legacy and arithmetic artifacts cannot cross the source route gate" closedSwapRefusals
@@ -1631,4 +1634,215 @@ closedComputedOperandOrder = all check supportedCompilerTargets
           && drop 2 (Text.lines (n1bLLVMText twoSSA)) == expectedSSA "%n1b2" "%n1b5"
           && verifyN1BRaw target file first (n1bRaw oneSSA) == Right oneSSA
           && verifyN1BRaw target file second (n1bRaw twoSSA) == Right twoSSA
+      _ -> False
+
+-- A Unicode source identifier and a literal imitation of its escape must
+-- remain different roots through the ordinary LLVM sanitizer. Returning
+-- either same-valued alias must select its own root in both compiler routes.
+closedEscapedBinderIdentity :: Bool
+closedEscapedBinderIdentity = all check supportedCompilerTargets
+  where
+    file = "closed-escaped-binder.phil"
+    fixture alias = arithSource
+      ("let λ=65535*65537; let _u955_=4294967295; let a=(λ); let b=(_u955_); return "
+        <> alias <> ";")
+    first = fixture "a"
+    second = fixture "b"
+    unicodeRoot = ValueId "source.value._u955_"
+    literalRoot = ValueId "source.value.__u955__"
+    expectedOps = [OpScalarLiteral unicodeRoot (ScalarUIntLiteral 32 4294967295),
+                   OpScalarLiteral literalRoot (ScalarUIntLiteral 32 4294967295)]
+    ordinaryBody name =
+      [ "define i32 @main() {", "block_entry:"
+      , "  %source_value__u955_ = add i32 0, 4294967295"
+      , "  %source_value___u955__ = add i32 0, 4294967295"
+      , "  ret i32 " <> name, "}"
+      ]
+    ssaBody name =
+      [ "define i32 @main() {", "entry:"
+      , "  %n1b0 = add i32 0, 65535"
+      , "  %n1b1 = add i32 0, 65537"
+      , "  %n1b2 = mul i32 %n1b0, %n1b1"
+      , "  %n1b3 = add i32 0, 4294967295"
+      , "  ret i32 " <> name, "}"
+      ]
+    exactOrdinary source root name runnable =
+      let artifact = runnableSystemsArtifact runnable
+          llvm = dropWhile (/= "define i32 @main() {")
+                 (Text.lines (llvmArtifactText (runnableLLVMArtifact runnable)))
+      in arithResult 4294967295 runnable
+        && verifyRunnableSourceProjection file source artifact == Right ()
+        && take 6 llvm == ordinaryBody name
+        && case mainFunction artifact of
+          Just fn -> Map.keys (systemsFunctionValues fn) == [literalRoot,unicodeRoot]
+            && case Map.lookup (systemsFunctionEntry fn) (systemsFunctionBlocks fn) of
+              Just block -> systemsBlockOps block == expectedOps
+                && systemsBlockTerminator block == TermReturnScalar root
+              Nothing -> False
+          Nothing -> False
+    replaceReturn root artifact =
+      let changed = adjustEntryBlock (\block -> block
+            {systemsBlockTerminator = TermReturnScalar root}) artifact
+      in rebindStage (\stage -> stage
+           {stageTargetArtifactDigest = systemsProgramDigest (systemsArtifactProgram changed)}) changed
+    refusal = Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+    ssaRefusal = Left (RunnableClosedUIntError
+      (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+    check target = case (compileRunnableForTarget target file first,
+                          compileRunnableForTarget target file second,
+                          compileN1BForTarget target file first,
+                          compileN1BForTarget target file second) of
+      (Right one,Right two,Right oneSSA,Right twoSSA) ->
+        exactOrdinary first unicodeRoot "%source_value__u955_" one
+          && exactOrdinary second literalRoot "%source_value___u955__" two
+          && verifyRunnableSourceProjection file first
+               (replaceReturn literalRoot (runnableSystemsArtifact one)) == refusal
+          && verifyRunnableSourceProjection file second
+               (replaceReturn unicodeRoot (runnableSystemsArtifact two)) == refusal
+          && drop 2 (Text.lines (n1bLLVMText oneSSA)) == ssaBody "%n1b2"
+          && drop 2 (Text.lines (n1bLLVMText twoSSA)) == ssaBody "%n1b3"
+          && verifyN1BRaw target file first (n1bRaw oneSSA) == Right oneSSA
+          && verifyN1BRaw target file second (n1bRaw twoSSA) == Right twoSSA
+          && case (n1bRaw oneSSA,n1bRaw twoSSA) of
+            (N1BRaw tag graph llvm bytes [src,g,m,t],
+             N1BRaw otherTag otherGraph otherLLVM otherBytes [otherSrc,otherG,otherM,otherT]) ->
+                tag == otherTag && src /= otherSrc
+                && verifyN1BRaw target file first
+                     (N1BRaw tag otherGraph otherLLVM otherBytes [src,otherG,otherM,otherT]) == ssaRefusal
+                && verifyN1BRaw target file second
+                     (N1BRaw otherTag graph llvm bytes [otherSrc,g,m,t]) == ssaRefusal
+            _ -> False
+      _ -> False
+
+
+-- The two sources have equal token extents, equal mathematical values and
+-- identical SSA graphs, but different decimal spellings. Preserve each
+-- original literal row rather than normalizing leading zeros or using a
+-- decimal digit-count bound. A padded max+1 literal and the corresponding
+-- overflowing addition must still be rejected at their distinct sites.
+closedPaddedDecimalBoundary :: Bool
+closedPaddedDecimalBoundary = all check supportedCompilerTargets
+  where
+    file = "closed-padded-decimal.phil"
+    fixture a b = arithSource ("let a=" <> a <> "; let b=" <> b <> "; return (b-a)+a;")
+    padded = "00004294967295"
+    plain = "4294967295"
+    first = fixture padded (plain <> "    ")
+    second = fixture (plain <> "    ") padded
+    literalA spelling = testRow 2 ("I",["s0:r","8,9,36,50,36,50",spelling,"32",plain])
+    literalB spelling = testRow 4 ("I",["s1:r","13,14,58,72,58,72",spelling,"32",plain])
+    expectedSSA =
+      [ "define i32 @main() {", "entry:"
+      , "  %n1b0 = add i32 0, 4294967295"
+      , "  %n1b1 = add i32 0, 4294967295"
+      , "  %n1b2 = sub i32 %n1b1, %n1b0"
+      , "  %n1b3 = add i32 %n1b2, %n1b0"
+      , "  ret i32 %n1b3", "}"
+      ]
+    rows artifact = stageTraceRelation (systemsArtifactStageContract artifact)
+    replaceRow index row = rebindStage (\stage -> stage
+      {stageTraceRelation = take index (stageTraceRelation stage) ++ [row]
+        ++ drop (index + 1) (stageTraceRelation stage)})
+    projectionRefusal = Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+    ssaRefusal = Left (RunnableClosedUIntError
+      (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+    negatives =
+      [ (fixture "00004294967296" (plain <> "    "),
+          ClosedUIntLiteral "s0:r" (UIntExtent 8 9 36 50 36 50)
+            "00004294967296" (ClosedUIntLiteralOutOfRange 32 4294967296))
+      , (arithSource "let a=00004294967295; return (a+1)*0;",
+          ClosedUIntOperation "s1:rLG" (UIntExtent 12 15 60 63 60 63)
+            (UIntExtent 13 14 61 62 61 62) ClosedUIntAdd
+            4294967295 1 4294967296 (ClosedUIntResultOutOfRange 32 4294967296))
+      ]
+    rejects target raw artifact (source,detail) =
+      let expected = RunnableClosedUIntError detail
+      in compileRunnableForTarget target file source == Left expected
+        && verifyRunnableSourceProjection file source artifact == Left expected
+        && compileN1BForTarget target file source == Left expected
+        && verifyN1BRaw target file source raw == Left expected
+    check target = case (compileRunnableForTarget target file first,
+                          compileRunnableForTarget target file second,
+                          compileN1BForTarget target file first,
+                          compileN1BForTarget target file second) of
+      (Right one,Right two,Right oneSSA,Right twoSSA) ->
+        let original = runnableSystemsArtifact one
+            alternate = runnableSystemsArtifact two
+        in arithResult 4294967295 one && arithResult 4294967295 two
+          && systemsArtifactProgram original == systemsArtifactProgram alternate
+          && take 1 (drop 2 (rows original)) == [literalA padded]
+          && take 1 (drop 4 (rows original)) == [literalB plain]
+          && take 1 (drop 2 (rows alternate)) == [literalA plain]
+          && take 1 (drop 4 (rows alternate)) == [literalB padded]
+          && verifyRunnableSourceProjection file first original == Right ()
+          && verifyRunnableSourceProjection file second alternate == Right ()
+          && verifyRunnableSourceProjection file first (replaceRow 2 (literalA plain) original) == projectionRefusal
+          && verifyRunnableSourceProjection file first (replaceRow 4 (literalB padded) original) == projectionRefusal
+          && drop 2 (Text.lines (n1bLLVMText oneSSA)) == expectedSSA
+          && n1bLLVMText oneSSA == n1bLLVMText twoSSA
+          && verifyN1BRaw target file first (n1bRaw oneSSA) == Right oneSSA
+          && verifyN1BRaw target file second (n1bRaw twoSSA) == Right twoSSA
+          && all (rejects target (n1bRaw oneSSA) original) negatives
+          && case (n1bRaw oneSSA,n1bRaw twoSSA) of
+            (N1BRaw tag graph llvm bytes [src,g,m,t],
+             N1BRaw otherTag otherGraph otherLLVM otherBytes [otherSrc,otherG,otherM,otherT]) ->
+              tag == otherTag && graph == otherGraph && llvm == otherLLVM && bytes == otherBytes
+                && [g,m,t] == [otherG,otherM,otherT] && src /= otherSrc
+                && verifyN1BRaw target file first (n1bRaw twoSSA) == ssaRefusal
+                && verifyN1BRaw target file second (n1bRaw oneSSA) == ssaRefusal
+            _ -> False
+      _ -> False
+
+
+-- The operands straddle the sign bit, and one is an actual computed
+-- value.  Unsigned ordering is mathematical ordering, not signed i32
+-- ordering. A four-byte comment and CRLF distinguish the token, Text
+-- and UTF-8 positions of the inner subtraction. Reversing the operands
+-- must fail here, including when a later multiply could hide the error.
+closedSignedBoundaryOrder :: Bool
+closedSignedBoundaryOrder = all check supportedCompilerTargets
+  where
+    file = "closed-signed-boundary.phil"
+    fixture left right factor = arithSource
+      ("let lo=2147483647; let hi=1073741824*2; return ("
+        <> left <> " // 🐈\r\n -" <> right <> ")*" <> factor <> ";")
+    good = fixture "hi" "lo" "4294967295"
+    zero = fixture "hi" "lo" "0"
+    bad = [fixture "lo" "hi" "4294967295",fixture "lo" "hi" "0"]
+    expected = RunnableClosedUIntError
+      (ClosedUIntOperation "s2:rLG" (UIntExtent 19 22 78 91 78 94)
+        (UIntExtent 20 21 88 89 91 92) ClosedUIntSubtract
+        2147483647 2147483648 (-1) (ClosedUIntResultOutOfRange 32 (-1)))
+    ssaBody factor =
+      [ "define i32 @main() {", "entry:"
+      , "  %n1b0 = add i32 0, 2147483647"
+      , "  %n1b1 = add i32 0, 1073741824"
+      , "  %n1b2 = add i32 0, 2"
+      , "  %n1b3 = mul i32 %n1b1, %n1b2"
+      , "  %n1b4 = sub i32 %n1b3, %n1b0"
+      , "  %n1b5 = add i32 0, " <> factor
+      , "  %n1b6 = mul i32 %n1b4, %n1b5"
+      , "  ret i32 %n1b6", "}"
+      ]
+    check target = case (compileRunnableForTarget target file good,
+                         compileRunnableForTarget target file zero,
+                         compileN1BForTarget target file good,
+                         compileN1BForTarget target file zero) of
+      (Right ordinary, Right zeroOrdinary, Right ssa, Right zeroSSA) ->
+        let artifact = runnableSystemsArtifact ordinary
+            zeroArtifact = runnableSystemsArtifact zeroOrdinary
+            refuses source = compileRunnableForTarget target file source == Left expected
+              && verifyRunnableSourceProjection file source artifact == Left expected
+              && verifyRunnableSourceProjection file source zeroArtifact == Left expected
+              && compileN1BForTarget target file source == Left expected
+              && verifyN1BRaw target file source (n1bRaw ssa) == Left expected
+              && verifyN1BRaw target file source (n1bRaw zeroSSA) == Left expected
+        in arithResult 4294967295 ordinary && arithResult 0 zeroOrdinary
+          && verifyRunnableSourceProjection file good artifact == Right ()
+          && verifyRunnableSourceProjection file zero zeroArtifact == Right ()
+          && drop 2 (Text.lines (n1bLLVMText ssa)) == ssaBody "4294967295"
+          && drop 2 (Text.lines (n1bLLVMText zeroSSA)) == ssaBody "0"
+          && verifyN1BRaw target file good (n1bRaw ssa) == Right ssa
+          && verifyN1BRaw target file zero (n1bRaw zeroSSA) == Right zeroSSA
+          && all refuses bad
       _ -> False
