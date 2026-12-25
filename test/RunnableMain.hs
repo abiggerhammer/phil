@@ -91,6 +91,9 @@ main = do
     , test "closed U32 distinguishes escaped Unicode binders from literal escape spellings" closedEscapedBinderIdentity
     , test "closed U32 preserves padded decimal spelling and checks mathematical boundaries" closedPaddedDecimalBoundary
     , test "closed U32 subtracts across the signed boundary without signed comparison or zero repair" closedSignedBoundaryOrder
+    , test "closed U32 retains ordered alias use sites when both operands share a register" closedSameRootOperandOrder
+    , test "closed U32 evaluates the right operand even when a left zero determines the result" closedZeroLeftRange
+    , test "closed U32 multiplication admits the exact last quotient and refuses the next before repair" closedProductQuotientBoundary
     , test "closed U32 parse guidance preserves accepted syntax and typed refusals" closedParseGuidance
     , test "closed U32 rejects unsupported headers and multiple components" closedHeaderRefusals
     , test "same-result legacy and arithmetic artifacts cannot cross the source route gate" closedSwapRefusals
@@ -1846,3 +1849,183 @@ closedSignedBoundaryOrder = all check supportedCompilerTargets
           && verifyN1BRaw target file zero (n1bRaw zeroSSA) == Right zeroSSA
           && all refuses bad
       _ -> False
+
+-- Swapping two immediate aliases of one computed root changes neither
+-- operation registers nor target instructions. The source use identities,
+-- including the original alias definitions, must still be ordered. A
+-- rebound graph or only one rebound name row cannot attest the first source.
+closedSameRootOperandOrder :: Bool
+closedSameRootOperandOrder = all check supportedCompilerTargets
+  where
+    file = "closed-same-root-operands.phil"
+    fixture lhs rhs = arithSource
+      ("let root=65535*65537; let a=(root); let b=root; return ("
+        <> lhs <> ")-(" <> rhs <> ");")
+    first = fixture "a" "b"
+    second = fixture "b" "a"
+    use index identity extent name binder rhs =
+      testRow index ("N",[identity,extent,name,binder,rhs,"source.value.root","32","4294967295"])
+    leftA = use 11 "s3:rLG" "26,27,86,87,86,87" "a" "b1:13" "s1:r"
+    leftB = use 11 "s3:rLG" "26,27,86,87,86,87" "b" "b2:20" "s2:r"
+    rightA = use 13 "s3:rRG" "30,31,90,91,90,91" "a" "b1:13" "s1:r"
+    rightB = use 13 "s3:rRG" "30,31,90,91,90,91" "b" "b2:20" "s2:r"
+    expectedSSA =
+      [ "define i32 @main() {", "entry:"
+      , "  %n1b0 = add i32 0, 65535"
+      , "  %n1b1 = add i32 0, 65537"
+      , "  %n1b2 = mul i32 %n1b0, %n1b1"
+      , "  %n1b3 = sub i32 %n1b2, %n1b2"
+      , "  ret i32 %n1b3", "}"
+      ]
+    projectionRefusal = Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+    ssaRefusal = Left (RunnableClosedUIntError
+      (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+    rows = stageTraceRelation . systemsArtifactStageContract
+    replace l r = rebindStage (\stage -> stage
+      {stageTraceRelation = zipWith (\i row -> case i of
+        11 -> l
+        13 -> r
+        _ -> row) [0 :: Int ..] (stageTraceRelation stage)})
+    check target = case (compileRunnableForTarget target file first,
+                          compileRunnableForTarget target file second,
+                          compileN1BForTarget target file first,
+                          compileN1BForTarget target file second) of
+      (Right one,Right two,Right oneSSA,Right twoSSA) ->
+        let original = runnableSystemsArtifact one
+            alternate = runnableSystemsArtifact two
+            orderedRows artifact = [row | (i,row) <- zip [0 :: Int ..] (rows artifact), i == 11 || i == 13]
+        in arithResult 0 one && arithResult 0 two
+          && systemsArtifactProgram original == systemsArtifactProgram alternate
+          && orderedRows original == [leftA,rightB]
+          && orderedRows alternate == [leftB,rightA]
+          && verifyRunnableSourceProjection file first original == Right ()
+          && verifyRunnableSourceProjection file second alternate == Right ()
+          && all (\bad -> verifyRunnableSourceProjection file first bad == projectionRefusal)
+               [replace leftB rightB original,replace leftA rightA original,replace leftB rightA original]
+          && drop 2 (Text.lines (n1bLLVMText oneSSA)) == expectedSSA
+          && n1bLLVMText oneSSA == n1bLLVMText twoSSA
+          && verifyN1BRaw target file first (n1bRaw oneSSA) == Right oneSSA
+          && verifyN1BRaw target file second (n1bRaw twoSSA) == Right twoSSA
+          && case (n1bRaw oneSSA,n1bRaw twoSSA) of
+            (N1BRaw tag graph llvm bytes [src,g,m,t],
+             N1BRaw otherTag otherGraph otherLLVM otherBytes [otherSrc,otherG,otherM,otherT]) ->
+              tag == otherTag && src /= otherSrc && graph /= otherGraph && g /= otherG
+                && llvm == otherLLVM && bytes == otherBytes && [m,t] == [otherM,otherT]
+                && verifyN1BRaw target file first
+                     (N1BRaw tag otherGraph llvm bytes [src,otherG,m,t]) == ssaRefusal
+                && verifyN1BRaw target file second
+                     (N1BRaw tag graph otherLLVM otherBytes [otherSrc,g,otherM,otherT]) == ssaRefusal
+            _ -> False
+      _ -> False
+
+-- A zero on the left of multiplication does not license short-circuiting
+-- the right operand. The legal right subtraction still has an SSA
+-- instruction. Its two out-of-range variants must refuse at the right
+-- child before a mathematical zero product could obscure the error.
+closedZeroLeftRange :: Bool
+closedZeroLeftRange = all check supportedCompilerTargets
+  where
+    file = "closed-zero-left.phil"
+    fixture rhs = arithSource ("let zero=0; let high=4294967295; return zero*(" <> rhs <> ");")
+    good = fixture "high-1"
+    bad =
+      [ (fixture "high+1", ClosedUIntOperation "s2:rRG"
+           (UIntExtent 19 22 76 82 76 82) (UIntExtent 20 21 80 81 80 81)
+           ClosedUIntAdd 4294967295 1 4294967296 (ClosedUIntResultOutOfRange 32 4294967296))
+      , (fixture "1-high", ClosedUIntOperation "s2:rRG"
+           (UIntExtent 19 22 76 82 76 82) (UIntExtent 20 21 77 78 77 78)
+           ClosedUIntSubtract 1 4294967295 (-4294967294) (ClosedUIntResultOutOfRange 32 (-4294967294)))
+      ]
+    expectedSSA =
+      [ "define i32 @main() {", "entry:"
+      , "  %n1b0 = add i32 0, 0"
+      , "  %n1b1 = add i32 0, 4294967295"
+      , "  %n1b2 = add i32 0, 1"
+      , "  %n1b3 = sub i32 %n1b1, %n1b2"
+      , "  %n1b4 = mul i32 %n1b0, %n1b3"
+      , "  ret i32 %n1b4", "}"
+      ]
+    check target = case (compileRunnableForTarget target file good,
+                         compileN1BForTarget target file good) of
+      (Right ordinary, Right ssa) ->
+        let artifact = runnableSystemsArtifact ordinary
+            refuses (source,detail) =
+              let expected = RunnableClosedUIntError detail
+              in compileRunnableForTarget target file source == Left expected
+                && verifyRunnableSourceProjection file source artifact == Left expected
+                && compileN1BForTarget target file source == Left expected
+                && verifyN1BRaw target file source (n1bRaw ssa) == Left expected
+        in arithResult 0 ordinary
+          && verifyRunnableSourceProjection file good artifact == Right ()
+          && drop 2 (Text.lines (n1bLLVMText ssa)) == expectedSSA
+          && verifyN1BRaw target file good (n1bRaw ssa) == Right ssa
+          && all refuses bad
+      _ -> False
+
+
+-- Independently derive the last representable multiplier for each selected
+-- factor by mathematical division, not by the compiler's arithmetic.
+-- Its successor is forbidden even though subtracting the factor would
+-- bring the unbounded product back into range. Exercise both operand
+-- orders, including equal-valued distinct binders at the square boundary,
+-- and retain the accepted intermediate and operation order in both routes.
+closedProductQuotientBoundary :: Bool
+closedProductQuotientBoundary = all check supportedCompilerTargets
+  where
+    file = "closed-product-quotient.phil"
+    limit :: Integer
+    limit = 4294967295
+    factors = [3,7,255,257,65534,65536,65538,2147483648,4294967294]
+    decimal = Text.pack . show
+    padded = Text.justifyRight 10 '0' . decimal
+    fixture left right factor = arithSource
+      ("let l=" <> padded left <> "; let r=" <> padded right
+        <> "; let p=l*r; return p-" <> padded factor <> ";")
+    check target = all (exercise target)
+      [(factor,swap) | factor <- factors, swap <- [False,True]]
+    exercise target (factor,swap) =
+      let q = limit `div` factor
+          ordered n = if swap then (n,factor) else (factor,n)
+          (left,right) = ordered q
+          (badLeft,badRight) = ordered (q+1)
+          productValue = factor*q
+          rejectedValue = factor*(q+1)
+          good = fixture left right factor
+          bad = fixture badLeft badRight factor
+          expected = RunnableClosedUIntError
+            (ClosedUIntOperation "s2:r" (UIntExtent 18 21 72 75 72 75)
+              (UIntExtent 19 20 73 74 73 74) ClosedUIntMultiply
+              badLeft badRight rejectedValue (ClosedUIntResultOutOfRange 32 rejectedValue))
+          expectedSSA =
+            [ "define i32 @main() {", "entry:"
+            , "  %n1b0 = add i32 0, " <> decimal left
+            , "  %n1b1 = add i32 0, " <> decimal right
+            , "  %n1b2 = mul i32 %n1b0, %n1b1"
+            , "  %n1b3 = add i32 0, " <> decimal factor
+            , "  %n1b4 = sub i32 %n1b2, %n1b3"
+            , "  ret i32 %n1b4", "}"
+            ]
+      in productValue <= limit && rejectedValue > limit
+        && rejectedValue-factor <= limit
+        && case (compileRunnableForTarget target file good,
+                 compileN1BForTarget target file good) of
+          (Right ordinary, Right ssa) ->
+            let artifact = runnableSystemsArtifact ordinary
+                initial = [ OpScalarLiteral (ValueId "source.value.l") (ScalarUIntLiteral 32 left)
+                          , OpScalarLiteral (ValueId "source.value.r") (ScalarUIntLiteral 32 right)
+                          , OpScalarLiteral (ValueId "source.value.p") (ScalarUIntLiteral 32 productValue)
+                          ]
+                exactIntermediate = case mainFunction artifact of
+                  Just fn -> case Map.lookup (systemsFunctionEntry fn) (systemsFunctionBlocks fn) of
+                    Just block -> take 3 (systemsBlockOps block) == initial
+                    Nothing -> False
+                  Nothing -> False
+            in exactIntermediate && arithResult (productValue-factor) ordinary
+              && verifyRunnableSourceProjection file good artifact == Right ()
+              && drop 2 (Text.lines (n1bLLVMText ssa)) == expectedSSA
+              && verifyN1BRaw target file good (n1bRaw ssa) == Right ssa
+              && compileRunnableForTarget target file bad == Left expected
+              && verifyRunnableSourceProjection file bad artifact == Left expected
+              && compileN1BForTarget target file bad == Left expected
+              && verifyN1BRaw target file bad (n1bRaw ssa) == Left expected
+          _ -> False
