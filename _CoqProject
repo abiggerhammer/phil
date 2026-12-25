@@ -51,3 +51,5 @@ proof/Phil/Surface/ClosedU32ResolvedRangeBridge.v
 proof/Phil/Surface/ClosedU32OccurrenceIdentity.v
 proof/Phil/Surface/ClosedU32TraversalOrigin.v
 proof/Phil/Surface/ClosedU32RefusalPath.v
+proof/Phil/Surface/ClosedU32BodyRefusal.v
+proof/Phil/Surface/ClosedU32OperandOrigin.v
