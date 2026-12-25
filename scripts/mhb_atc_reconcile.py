@@ -43,13 +43,14 @@ def candidate(issue: dict) -> dict:
     if type(number) is not int or number <= 0:
         raise ValueError("bad candidate issue number")
     record = machine_record(issue)
-    if issue.get("title") != "ATC candidate: " + record["branch"]:
+    if issue.get("title") != record["title"]:
         raise ValueError("candidate title mismatch")
     lane_labels = {label for label in labels if label.startswith("lane: ")}
     if lane_labels != {"lane: " + record["lane"]}:
         raise ValueError("candidate lane ownership mismatch")
     return {"issue": number, "state": next(iter(states)), "lane": record["lane"],
             "branch": record["branch"], "head_sha": record["head_sha"],
+            "summary": record.get("summary"),
             "updated_at": timestamp(issue.get("updated_at")),
             "created_at": timestamp(issue.get("created_at"))}
 
@@ -57,7 +58,7 @@ def candidate(issue: dict) -> dict:
 def pr_for_issue(pr: dict, item: dict, repo: str, publisher: dict) -> dict:
     """Bind a PR to the canonical protected admitted head, never staged ref."""
     binding = contract(item["issue"], item["lane"], item["branch"],
-                       item["head_sha"], repo)
+                       item["head_sha"], repo, summary=item.get("summary"))
     check = verify_pr(pr, binding, publisher)
     label_set = names(pr)
     lane_labels = {l for l in label_set if l.startswith("lane: ")}
@@ -91,7 +92,7 @@ def plan(issues: list, prs: list, refs: list, repo: str, now: dt.datetime, publi
         raise ValueError("duplicate queue identities")
     # Every live candidate has a deterministic admitted-ref identity.
     bindings = {i["branch"]: contract(i["issue"], i["lane"], i["branch"],
-                                      i["head_sha"], repo) for i in candidates}
+                                      i["head_sha"], repo, summary=i["summary"]) for i in candidates}
     by_admitted: dict[str, list[dict]] = {
         b["admitted_branch"]: [] for b in bindings.values()}
     for pr in prs:
@@ -172,7 +173,7 @@ def main() -> int:
         if len(branches) != len(set(branches)):
             raise ValueError("duplicate candidate branches")
         print(json.dumps(sorted(contract(i["issue"], i["lane"], i["branch"],
-                                         i["head_sha"], args.repo)["admitted_branch"]
+                                         i["head_sha"], args.repo, summary=i["summary"])["admitted_branch"]
                                 for i in items)))
         return 0
     with open(args.prs, encoding="utf-8") as handle:

@@ -49,8 +49,10 @@ jobs:
             --live-sha "$HEAD_SHA" >/dev/null
 
           live="$(gh api "repos/$GH_REPO/git/ref/heads/$BRANCH" --jq '.object.sha')"
+          gh api "repos/$GH_REPO/commits/$HEAD_SHA" > /tmp/atc-head.json
           python3 scripts/mhb_atc_stage.py \
             --branch "$BRANCH" --head-sha "$HEAD_SHA" \
+            --commit-json /tmp/atc-head.json \
             --live-sha "$live" > /tmp/atc-candidate.json
 
           lane="$(jq -r '.lane' /tmp/atc-candidate.json)"
@@ -67,12 +69,10 @@ jobs:
           done
 
           # The global queue serializes duplicate events; a branch has one issue.
-          existing="$(
-            gh issue list --repo "$GH_REPO" --state all --limit 1000 \
-              --search 'in:title "ATC candidate:"' \
-              --json number,title,state \
-            | jq -c --arg title "$title" '[.[] | select(.title == $title)]'
-          )"
+          gh api --paginate "repos/$GH_REPO/issues?state=all&per_page=100" \
+            | jq -s 'add // []' > /tmp/atc-history.json
+          existing="$(python3 scripts/mhb_atc_admit.py \
+            --issues /tmp/atc-history.json --history-branch "$BRANCH")"
           count="$(jq 'length' <<<"$existing")"
           if [ "$count" -gt 1 ]; then
             echo "Ambiguous duplicate staged-candidate issues" >&2
@@ -82,7 +82,7 @@ jobs:
           if [ "$count" -eq 1 ]; then
             number="$(jq -r '.[0].number' <<<"$existing")"
             state="$(jq -r '.[0].state' <<<"$existing")"
-            if [ "$state" != "OPEN" ]; then
+            if [ "$state" != "open" ]; then
               echo "Candidate was previously closed; use a new staged branch" >&2
               exit 1
             fi
@@ -99,7 +99,7 @@ jobs:
               exit 1
             fi
             gh issue edit "$number" --repo "$GH_REPO" \
-              --body-file /tmp/atc-candidate.md \
+              --title "$title" --body-file /tmp/atc-candidate.md \
               --add-label "atc: staged" --add-label "lane: $lane"
             echo "Updated staged candidate issue #$number"
           else

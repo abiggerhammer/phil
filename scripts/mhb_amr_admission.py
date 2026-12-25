@@ -28,15 +28,44 @@ def require(ok, code):
 def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
 
-def admission_body(issue, lane, staged, admitted, head):
-    return "\n".join([
-        "MHB-ATC admitted immutable exact-head candidate; this PR is **not** merge clearance.",
-        "", f"- Candidate issue: #{issue}", f"- Lane: {lane}",
+DETAILS = "<details>\n<summary>Integration metadata</summary>"
+
+def plain_text(text, limit):
+    """Worker text is data. Exclude markup, mentions, commands and links."""
+    return (isinstance(text, str) and 1 <= len(text) <= limit
+            and text == text.strip()
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 .,()'/_+?!-]*", text) is not None
+            and not re.search(r"(?i)\bwww\.|//", text))
+
+def introduction(summary, issue=None):
+    require(isinstance(summary, dict) and
+            set(summary) == {"title", "issue_title", "description", "related"} and
+            plain_text(summary["title"], 100) and plain_text(summary["issue_title"], 100)
+            and plain_text(summary["description"], 600), "ATC_SUMMARY")
+    related = summary["related"]
+    require(related is None or (type(related) is int and 0 < related < 10**10), "ATC_RELATED")
+    links = [f"#{n}" for n in (related, issue) if n is not None]
+    return summary["description"] + ("\n\nSee also " + ", ".join(links) + "." if links else "")
+
+def admission_text(issue, lane, staged, admitted, head, repo=REPO, summary=None):
+    """One renderer for the publisher, inventory, recovery and AMR."""
+    fields = "\n".join([
+        f"- Candidate issue: #{issue}", f"- Lane: {lane}",
         f"- Staged branch: {staged}", f"- Admitted branch: {admitted}",
-        f"- Exact registered head: {head}", f"- Base repository: {REPO}",
+        f"- Exact registered head: {head}", f"- Base repository: {repo}",
         "- Base branch: main", "- Publisher: dedicated MHB-ATC GitHub App",
-        "", "Required CI checks and independent merge clearance remain mandatory.", "",
     ])
+    if summary is None:
+        # Existing admissions are immutable, including their original prose.
+        return f"MHB-ATC immutable admission: {lane} / {issue}", (
+            "MHB-ATC admitted immutable exact-head candidate; this PR is **not** merge clearance.\n\n"
+            + fields + "\n\nRequired CI checks and independent merge clearance remain mandatory.\n")
+    intro = introduction(summary, issue)
+    return summary["title"], f"{intro}\n\n{DETAILS}\n\n{fields}\n\n</details>\n"
+
+def admission_body(issue, lane, staged, admitted, head):
+    """Keep the original V1 API for callers replaying historical receipts."""
+    return admission_text(issue, lane, staged, admitted, head)[1]
 
 def parse_source(source, lane, head):
     m = ADMITTED.fullmatch(source.removeprefix("refs/heads/")) if isinstance(source, str) else None
@@ -45,7 +74,7 @@ def parse_source(source, lane, head):
 def legacy_match(rows, number, lane, head, source):
     return [row for row in rows if tuple(row[:4]) == (number, lane, head, source)]
 
-def binding(pr, lane, head, legacy=(), *, closed=False):
+def binding(pr, lane, head, legacy=(), *, closed=False, summary=None):
     """The full REST PR object, not a workflow payload or user assertion."""
     try:
         require(re.fullmatch(LANE, lane) and re.fullmatch(SHA, head), "ATC_REQUEST_SHAPE")
@@ -73,13 +102,16 @@ def binding(pr, lane, head, legacy=(), *, closed=False):
             via = pr.get("performed_via_github_app")
             require(via is None or via["id"] == PUBLISHER_APP, "ATC_PUBLISHER_APP")
             require("atc: admitted" in raw_labels and not ({"atc: staged","atc: admitting"} & set(raw_labels)), "ATC_ADMISSION_LABEL")
-            require(pr["title"] == f"MHB-ATC immutable admission: {lane} / {issue}", "ATC_ADMISSION_TITLE")
             body = pr["body"].rstrip("\n")
             m = re.search(r"(?m)^- Staged branch: (hamster/staged/"+re.escape(lane)+r"/"+CANDIDATE+r")$", body)
             require(m is not None, "ATC_STAGED_SOURCE")
             staged = m[1]
-            require(body == admission_body(issue,lane,staged,pr["head"]["ref"],head).rstrip("\n"), "ATC_ADMISSION_BODY")
+            title, expected = admission_text(issue, lane, staged, pr["head"]["ref"], head, summary=summary)
+            require(pr["title"] == title, "ATC_ADMISSION_TITLE")
+            require(body == expected.rstrip("\n"), "ATC_ADMISSION_BODY")
             record = {"kind":"atc-admitted","issue":issue,"staged":"refs/heads/"+staged,"creator":PUBLISHER_ACTOR}
+            if summary is not None:
+                record["summary"] = summary
         record.update(repo=REPO_ID,number=pr["number"],pr_id=pr["id"],node=pr["node_id"],source=source,lane=lane,head=head)
         return record
     except (KeyError, TypeError, AttributeError, IndexError):

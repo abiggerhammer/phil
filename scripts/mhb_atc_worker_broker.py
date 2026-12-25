@@ -16,7 +16,7 @@ from mhb_atc_admit import (ADMITTING_LABEL, ACTIVE_LABEL, STAGED_LABEL,
                            TRUSTED_CREATOR, is_atc_candidate_issue,
                            machine_record, names)
 from mhb_atc_reconcile import candidate as canonical_candidate
-from mhb_atc_stage import MARKER
+from mhb_atc_stage import has_marker
 
 REPO = "abiggerhammer/phil"
 APP_ID = 5836223
@@ -186,8 +186,7 @@ def validate_plan(binding: dict, *, base_sha: str, head_sha: str,
         creator = issue.get("user")
         if (isinstance(creator, dict) and
             creator.get("login") == TRUSTED_CREATOR and
-            isinstance(issue.get("body"), str) and
-            issue["body"].startswith(MARKER + "\n")):
+            has_marker(issue.get("body"))):
             record = machine_record(issue)
             if record["branch"] == target:
                 raise ValueError("candidate machine identity reused in history")
@@ -203,8 +202,7 @@ def validate_plan(binding: dict, *, base_sha: str, head_sha: str,
             # malformed controller state, not an eligible predecessor.
             deny(not ({STAGED_LABEL, ADMITTING_LABEL} & labels) and
                  not issue["title"].startswith("ATC candidate: ") and
-                 not (isinstance(issue.get("body"), str) and
-                      issue["body"].startswith(MARKER + "\n")),
+                 not has_marker(issue.get("body")),
                  "PR cannot masquerade as canonical candidate issue")
             continue
 

@@ -12,7 +12,7 @@ import json
 import re
 import sys
 
-from mhb_atc_stage import MARKER, parse_intent
+from mhb_atc_stage import SUMMARY_MARKER, has_marker, parse_intent
 from mhb_atc_immutable import ADMITTED_PREFIX
 
 MARKER_FENCE = re.compile(r"~~~json\n(\{.*?\})\n~~~", re.DOTALL)
@@ -55,7 +55,7 @@ def is_atc_candidate_issue(issue: dict) -> bool:
     title, body = issue.get("title"), issue.get("body")
     looks_like_candidate = (
         (isinstance(title, str) and title.startswith("ATC candidate: ")) or
-        (isinstance(body, str) and body.startswith(MARKER + "\n"))
+        has_marker(body)
     )
     creator = issue.get("user")
     return (looks_like_candidate and isinstance(creator, dict)
@@ -72,20 +72,47 @@ def filter_reconciliation_issues(issues: list) -> list[dict]:
 
 def machine_record(issue: dict) -> dict:
     body = issue.get("body", "")
-    if not isinstance(body, str) or not body.startswith(MARKER + "\n"):
+    if not has_marker(body):
         raise ValueError("candidate missing trusted staging marker")
     found = MARKER_FENCE.search(body)
     if not found:
         raise ValueError("candidate missing machine record")
     record = json.loads(found.group(1))
-    if not isinstance(record, dict) or set(record) != {"version", "lane", "branch", "head_sha"}:
+    v2 = body.startswith(SUMMARY_MARKER + "\n")
+    keys = {"version", "lane", "branch", "head_sha"}
+    if v2:
+        keys.add("summary")
+    if not isinstance(record, dict) or set(record) != keys:
         raise ValueError("candidate machine record has unexpected schema")
-    if type(record["version"]) is not int or record["version"] != 1:
+    if type(record["version"]) is not int or record["version"] != (2 if v2 else 1):
         raise ValueError("unsupported candidate record version")
-    parsed = parse_intent(record["branch"], record["head_sha"], record["head_sha"])
+    parsed = parse_intent(record["branch"], record["head_sha"], record["head_sha"],
+                          summary=record.get("summary"))
+    if v2 and body.rstrip("\n") != parsed["body"].rstrip("\n"):
+        raise ValueError("candidate description mismatch")
     if parsed["lane"] != record["lane"]:
         raise ValueError("candidate record lane mismatch")
     return parsed
+
+
+def branch_history(issues: list) -> dict[str, list]:
+    """Keep the original name veto and index trusted records by branch.
+
+    Two unrelated changes may legitimately have the same editorial title.
+    A retitle must never make a previously registered branch reusable.
+    """
+    history = {}
+    for row in issues:
+        title = row["title"]
+        branches = set()
+        if title.startswith("ATC candidate: "):
+            branches.add(title.removeprefix("ATC candidate: "))
+        if (isinstance(row.get("user"), dict) and row["user"].get("login") == TRUSTED_CREATOR
+                and has_marker(row.get("body"))):
+            branches.add(machine_record(row)["branch"])
+        for branch in branches:
+            history.setdefault(branch, []).append(row)
+    return history
 
 
 def plan(issues: list, prs: list, inventory: dict) -> dict:
@@ -146,8 +173,8 @@ def plan(issues: list, prs: list, inventory: dict) -> dict:
         if branch in seen_branches:
             raise ValueError("duplicate staged branch records")
         seen_branches.add(branch)
-        if str(issue.get("title")) != "ATC candidate: " + branch:
-            raise ValueError("candidate title does not match machine branch")
+        if issue.get("title") != record["title"]:
+            raise ValueError("candidate title mismatch")
         lane_labels = {label for label in labels if label.startswith("lane: ")}
         if lane_labels != {"lane: " + record["lane"]}:
             raise ValueError("candidate lane labels inconsistent")
@@ -175,6 +202,7 @@ def plan(issues: list, prs: list, inventory: dict) -> dict:
     return {"decision": "would-admit", "candidate_issue": number,
             "lane": record["lane"], "branch": record["branch"],
             "head_sha": record["head_sha"], "capacity": 1,
+            "summary": record.get("summary"),
             "warning": "revalidate branch head and PR state before writing; no merge authority"}
 
 
@@ -186,9 +214,15 @@ def main() -> int:
                    help="complete checked protected-ref issue/PR inventory")
     p.add_argument("--filter-candidates", action="store_true",
                    help="print trusted controller issue subset for reconciliation")
+    p.add_argument("--history-branch", help="find previous registrations of one staged branch")
     args = p.parse_args()
     with open(args.issues, encoding="utf-8") as f:
         issues = json.load(f)
+    if args.history_branch:
+        matches = branch_history(issues).get(args.history_branch, [])
+        print(json.dumps([{"number": row["number"], "state": row["state"]}
+                          for row in matches if "pull_request" not in row]))
+        return 0
     if args.filter_candidates:
         if args.prs or args.inventory:
             raise ValueError("candidate filtering cannot accept admission inputs")
