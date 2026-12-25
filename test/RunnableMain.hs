@@ -87,6 +87,7 @@ main = do
     , test "closed U32 SSA binds UTF-8 token extents independently of emitted instructions" n1bUTF8GraphReplay
     , test "closed U32 SSA retains immediate alias lineage even when register roots agree" n1bImmediateAliasReplay
     , test "closed U32 rejects duplicate and forward binders before later arithmetic failures" n1bBindingOrderRefusals
+    , test "closed U32 independently pins equal high-bit computed operands in projection and SSA" closedComputedOperandOrder
     , test "closed U32 parse guidance preserves accepted syntax and typed refusals" closedParseGuidance
     , test "closed U32 rejects unsupported headers and multiple components" closedHeaderRefusals
     , test "same-result legacy and arithmetic artifacts cannot cross the source route gate" closedSwapRefusals
@@ -1567,3 +1568,67 @@ n1bBindingOrderRefusals = all check supportedCompilerTargets
       , ("let a=4294967295; return (b)+(a+1);",
           ClosedUIntUnbound "s1:rLG" "b")
       ]
+
+-- Distinct computations reach the same high-bit U32 value. Swapping the
+-- operands is invisible to the scalar Systems program and mathematical
+-- result, but not to the ordered projection trace or the SSA registers.
+-- Change only the independently expected name-use rows, leaving the
+-- original source commitment, obligation event and program intact.
+closedComputedOperandOrder :: Bool
+closedComputedOperandOrder = all check supportedCompilerTargets
+  where
+    file = "closed-computed-order.phil"
+    prefix = "let a=2147483647+1; let b=1073741824*2; return "
+    first = arithSource (prefix <> "b-a;")
+    second = arithSource (prefix <> "a-b;")
+    a = "source.value.a"
+    b = "source.value.b"
+    use index identity extent name binder rhs root =
+      testRow index ("N",[identity,extent,name,binder,rhs,root,"32","2147483648"])
+    leftA = use 10 "s2:rL" "20,21,77,78,77,78" "a" "b0:6" "s0:r" a
+    leftB = use 10 "s2:rL" "20,21,77,78,77,78" "b" "b1:13" "s1:r" b
+    rightA = use 11 "s2:rR" "22,23,79,80,79,80" "a" "b0:6" "s0:r" a
+    rightB = use 11 "s2:rR" "22,23,79,80,79,80" "b" "b1:13" "s1:r" b
+    digest = "ce100cf2d3b91d8771829039aabc8de35a29be6c34cb0c440175a4d84b61931e"
+    binary = testRow 12 ("B",
+      ["s2:r","20,23,77,80,77,80","21,22,78,79,78,79","sub"
+      ,"s2:rL","s2:rR","32","2147483648","2147483648","0"
+      ,"n1a:" <> digest <> ":s2:r","component.main/s2:r/21,22,78,79,78,79"
+      ,"n1a:" <> digest <> ":component.main","before-scalar-projection:s2:r","established"])
+    expectedSSA lhs rhs =
+      [ "define i32 @main() {", "entry:"
+      , "  %n1b0 = add i32 0, 2147483647"
+      , "  %n1b1 = add i32 0, 1"
+      , "  %n1b2 = add i32 %n1b0, %n1b1"
+      , "  %n1b3 = add i32 0, 1073741824"
+      , "  %n1b4 = add i32 0, 2"
+      , "  %n1b5 = mul i32 %n1b3, %n1b4"
+      , "  %n1b6 = sub i32 " <> lhs <> ", " <> rhs
+      , "  ret i32 %n1b6", "}"
+      ]
+    check target = case (compileRunnableForTarget target file first,
+                          compileRunnableForTarget target file second,
+                          compileN1BForTarget target file first,
+                          compileN1BForTarget target file second) of
+      (Right one,Right two,Right oneSSA,Right twoSSA) ->
+        let original = runnableSystemsArtifact one
+            alternate = runnableSystemsArtifact two
+            rows artifact = stageTraceRelation (systemsArtifactStageContract artifact)
+            mutated l r = rebindStage (\stage -> stage
+              {stageTraceRelation = take 10 (stageTraceRelation stage) ++ [l,r]
+                ++ drop 12 (stageTraceRelation stage)}) original
+            refusal = Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+        in runnableSourceDigest one == Digest digest
+          && systemsArtifactProgram original == systemsArtifactProgram alternate
+          && arithResult 0 one && arithResult 0 two
+          && take 3 (drop 10 (rows original)) == [leftB,rightA,binary]
+          && take 2 (drop 10 (rows alternate)) == [leftA,rightB]
+          && verifyRunnableSourceProjection file first original == Right ()
+          && verifyRunnableSourceProjection file second alternate == Right ()
+          && all (\bad -> verifyRunnableSourceProjection file first bad == refusal)
+            [mutated leftA rightA,mutated leftB rightB,mutated leftA rightB]
+          && drop 2 (Text.lines (n1bLLVMText oneSSA)) == expectedSSA "%n1b5" "%n1b2"
+          && drop 2 (Text.lines (n1bLLVMText twoSSA)) == expectedSSA "%n1b2" "%n1b5"
+          && verifyN1BRaw target file first (n1bRaw oneSSA) == Right oneSSA
+          && verifyN1BRaw target file second (n1bRaw twoSSA) == Right twoSSA
+      _ -> False
