@@ -75,6 +75,18 @@ main = do
     , test "experimental closed U32 SSA realizes binary instructions and rejects mutated evidence" n1bOrderedAndRefusals
     , test "closed U32 SSA verifier independently refuses graph and module substitutions" n1bIndependentLayerRefusals
     , test "closed U32 SSA refuses unused and subsequently repaired out-of-range intermediates" n1bIntermediateRangeRefusals
+    , test "closed U32 SSA preserves full-width ordered operands and distinct equal binders" n1bFullWidthOrdered
+    , test "closed U32 SSA producer and verifier refuse multiply overflow and subtraction underflow before repair" n1bRangeVerifierRefusals
+    , test "closed U32 SSA retains unused valid arithmetic and returns the selected equal-valued alias" n1bUnusedBinaryReturnAlias
+    , test "closed U32 SSA binds exact source bytes even when graph, module and output agree" n1bSourceOnlyReplayRefuses
+    , test "closed U32 SSA pins first arithmetic refusal across competing failures" n1bFirstArithmeticRefusal
+    , test "closed U32 SSA rejects fully rebound commutative operand substitutions" n1bCommutativeOperandReplay
+    , test "closed U32 SSA refuses a literal before arithmetic with exact UTF-8 coordinates" n1bLiteralBeforeOperation
+    , test "closed U32 SSA preserves grouping and precedence at intermediate range boundaries" n1bGroupingRangeBoundaries
+    , test "closed U32 SSA checks full-width multiplication before a zero repair" n1bFullWidthProductRefusal
+    , test "closed U32 SSA binds UTF-8 token extents independently of emitted instructions" n1bUTF8GraphReplay
+    , test "closed U32 SSA retains immediate alias lineage even when register roots agree" n1bImmediateAliasReplay
+    , test "closed U32 rejects duplicate and forward binders before later arithmetic failures" n1bBindingOrderRefusals
     , test "closed U32 parse guidance preserves accepted syntax and typed refusals" closedParseGuidance
     , test "closed U32 rejects unsupported headers and multiple components" closedHeaderRefusals
     , test "same-result legacy and arithmetic artifacts cannot cross the source route gate" closedSwapRefusals
@@ -1120,3 +1132,438 @@ n1bIntermediateRangeRefusals =
           (ClosedUIntOperation _ _ _ ClosedUIntAdd 4294967295 1 4294967296
             (ClosedUIntResultOutOfRange 32 4294967296))) -> True
         _ -> False
+
+-- The maximum is reached by a real multiplication, not by literal folding.
+-- The independently declared equal value must retain its own register, while
+-- the grouped alias must reuse the computed register. The final subtraction
+-- is noncommutative with unequal operands; swapping it would underflow.
+n1bFullWidthOrdered :: Bool
+n1bFullWidthOrdered = all admits supportedCompilerTargets
+  where
+    file = "n1b-full-width.phil"
+    source = arithSource
+      "let top=65535*65537; let equal=4294967295; let alias=(top); let diff=equal-alias; return (alias-1)+diff;"
+    admits target = case compileN1BForTarget target file source of
+      Right checked ->
+        drop 2 (Text.lines (n1bLLVMText checked)) == expectedBody
+          && verifyN1BRaw target file source (n1bRaw checked) == Right checked
+          && bothEntriesAdmit closedStageId 4294967294 source
+      Left _ -> False
+    expectedBody =
+      [ "define i32 @main() {"
+      , "entry:"
+      , "  %n1b0 = add i32 0, 65535"
+      , "  %n1b1 = add i32 0, 65537"
+      , "  %n1b2 = mul i32 %n1b0, %n1b1"
+      , "  %n1b3 = add i32 0, 4294967295"
+      , "  %n1b4 = sub i32 %n1b3, %n1b2"
+      , "  %n1b5 = add i32 0, 1"
+      , "  %n1b6 = sub i32 %n1b2, %n1b5"
+      , "  %n1b7 = add i32 %n1b6, %n1b4"
+      , "  ret i32 %n1b7"
+      , "}"
+      ]
+
+-- Use a real, accepted carrier as the verifier input. The invalid source
+-- must fail at its first out-of-range operation, not merely at the later
+-- carrier equality check. These cover the two operators absent from the
+-- existing intermediate-overflow SSA test.
+n1bRangeVerifierRefusals :: Bool
+n1bRangeVerifierRefusals = all checkTarget supportedCompilerTargets
+  where
+    file = "n1b-range-verifier.phil"
+    checkTarget target =
+      case compileN1BForTarget target file (arithSource "return 0+0;") of
+        Right checked -> all (rejects target (n1bRaw checked))
+          [ ("let a=65536; let b=65536; let dead=a*b; return 0+0;",
+              ClosedUIntMultiply, 65536, 65536, 4294967296)
+          , ("let a=1; let b=0; return (b-a)*0;",
+              ClosedUIntSubtract, 0, 1, -1)
+          ]
+        Left _ -> False
+    rejects target raw (body, operator, lhs, rhs, result) =
+      let source = arithSource body
+      in case (compileN1BForTarget target file source, verifyN1BRaw target file source raw) of
+        (Left producerError@(RunnableClosedUIntError
+          (ClosedUIntOperation _ _ _ actualOp actualLhs actualRhs actualResult
+            (ClosedUIntResultOutOfRange 32 refused))), Left verifierError) ->
+            producerError == verifierError
+              && (actualOp, actualLhs, actualRhs, actualResult, refused)
+                   == (operator, lhs, rhs, result, result)
+        _ -> False
+
+-- A binary operation in an unused binding still belongs to the source graph.
+-- The return refers to the second of two equal constants through a grouped
+-- alias: neither dead-code elimination nor value-based register reuse is the
+-- closed SSA contract.
+n1bUnusedBinaryReturnAlias :: Bool
+n1bUnusedBinaryReturnAlias = all check supportedCompilerTargets
+  where
+    file = "n1b-unused-binary.phil"
+    source = arithSource
+      "let a=4294967295; let b=4294967295; let alias=(b); let unused=(a-b)*1; return (alias);"
+    check target = case compileN1BForTarget target file source of
+      Right checked ->
+        drop 2 (Text.lines (n1bLLVMText checked)) ==
+          [ "define i32 @main() {", "entry:"
+          , "  %n1b0 = add i32 0, 4294967295"
+          , "  %n1b1 = add i32 0, 4294967295"
+          , "  %n1b2 = sub i32 %n1b0, %n1b1"
+          , "  %n1b3 = add i32 0, 1"
+          , "  %n1b4 = mul i32 %n1b2, %n1b3"
+          , "  ret i32 %n1b1", "}"
+          ]
+        && verifyN1BRaw target file source (n1bRaw checked) == Right checked
+        && bothEntriesAdmit closedStageId 4294967295 source
+      Left _ -> False
+
+-- Only trailing trivia on the closing brace changes. No retained graph
+-- occurrence or emitted instruction changes, so refusal of the replay must
+-- depend on the exact source commitment, independently of the other layers.
+n1bSourceOnlyReplayRefuses :: Bool
+n1bSourceOnlyReplayRefuses = all check supportedCompilerTargets
+  where
+    file = "n1b-source-replay.phil"
+    originalSource = arithSource "let a=8; return a-3;" <> "// alpha\n"
+    alternateSource = arithSource "let a=8; return a-3;" <> "// bravo\n"
+    check target = case
+      (compileN1BForTarget target file originalSource, compileN1BForTarget target file alternateSource) of
+      (Right original,Right alternate) -> case (n1bRaw original,n1bRaw alternate) of
+        (N1BRaw tag graph llvm bytes [sourceDigest,graphDigest,moduleDigest,textDigest],
+         N1BRaw otherTag otherGraph otherLLVM otherBytes
+           [otherSourceDigest,otherGraphDigest,otherModuleDigest,otherTextDigest]) ->
+          tag == otherTag && graph == otherGraph && llvm == otherLLVM && bytes == otherBytes
+            && graphDigest == otherGraphDigest && moduleDigest == otherModuleDigest
+            && textDigest == otherTextDigest && sourceDigest /= otherSourceDigest
+            && sourceDigest == digestText ("phil/n1b/v1/source:" <> originalSource)
+            && otherSourceDigest == digestText ("phil/n1b/v1/source:" <> alternateSource)
+            && verifyN1BRaw target file originalSource (n1bRaw original) == Right original
+            && verifyN1BRaw target file alternateSource (n1bRaw alternate) == Right alternate
+            && refuses (verifyN1BRaw target file alternateSource (n1bRaw original))
+            && refuses (verifyN1BRaw target file originalSource (n1bRaw alternate))
+        _ -> False
+      _ -> False
+    refuses = (== Left (RunnableClosedUIntError
+      (ClosedUIntShape "closed U32 SSA evidence differs from exact original source")))
+
+-- Both sides of the first case fail independently; left is evaluated first.
+-- The second case requires traversal of the right child after a legal left
+-- child. The third pins statement order even though the first let is unused.
+-- Hand-calculated half-open token and byte/Text intervals are ASCII fixtures.
+n1bFirstArithmeticRefusal :: Bool
+n1bFirstArithmeticRefusal = all check supportedCompilerTargets
+  where
+    file = "n1b-first-refusal.phil"
+    check target = case compileN1BForTarget target file (arithSource "return 0+0;") of
+      Right carrier -> all (refuses target (n1bRaw carrier)) cases
+      Left _ -> False
+    refuses target raw (body, refusal) =
+      let source = arithSource body
+          expected = Left (RunnableClosedUIntError refusal)
+      in compileN1BForTarget target file source == expected
+        && verifyN1BRaw target file source raw == expected
+    range i j start end = UIntExtent i j start end start end
+    site identity whole operator op lhs rhs result =
+      ClosedUIntOperation identity whole operator op lhs rhs result (ClosedUIntResultOutOfRange 32 result)
+    cases =
+      [ ("return (65536*65536)+(0-1);",
+          site "s0:rLG" (range 7 10 38 49) (range 8 9 43 44)
+            ClosedUIntMultiply 65536 65536 4294967296)
+      , ("return (0+0)+(65536*65536);",
+          site "s0:rRG" (range 13 16 44 55) (range 14 15 49 50)
+            ClosedUIntMultiply 65536 65536 4294967296)
+      , ("let dead=0-1; return 65536*65536;",
+          site "s0:r" (range 8 11 39 42) (range 9 10 40 41)
+            ClosedUIntSubtract 0 1 (-1))
+      ]
+
+
+-- Commutativity is not permission to normalize operand identities. Both
+-- variants independently compile and agree in value, but swapping two
+-- grouped aliases of distinct equal-valued bindings changes each of the
+-- product and sum operand orders. Even replacing all three downstream
+-- layers and their valid digests must not attest the original source.
+n1bCommutativeOperandReplay :: Bool
+n1bCommutativeOperandReplay = all check supportedCompilerTargets
+  where
+    file = "n1b-commutative-replay.phil"
+    prefix = "let a=65535; let b=65535; let x=(a); let y=(b); "
+    originalSource = arithSource (prefix <> "return (x*y)+(y-x);")
+    alternateSource = arithSource (prefix <> "return (y*x)+(y-x);")
+    originalSumSource = arithSource (prefix <> "return (y-x)+(x*y);")
+    check target =
+      case compileN1BForTarget target file originalSource of
+        Right original ->
+          let body = drop 2 (Text.lines (n1bLLVMText original))
+          in body ==
+              [ "define i32 @main() {", "entry:"
+              , "  %n1b0 = add i32 0, 65535"
+              , "  %n1b1 = add i32 0, 65535"
+              , "  %n1b2 = mul i32 %n1b0, %n1b1"
+              , "  %n1b3 = sub i32 %n1b1, %n1b0"
+              , "  %n1b4 = add i32 %n1b2, %n1b3"
+              , "  ret i32 %n1b4", "}"
+              ]
+            && bothEntriesAdmit closedStageId 4294836225 originalSource
+            && verifyN1BRaw target file originalSource (n1bRaw original) == Right original
+            && all (replay target original) [alternateSource,originalSumSource]
+        Left _ -> False
+    replay target original candidate =
+      case compileN1BForTarget target file candidate of
+        Right alternate -> case (n1bRaw original,n1bRaw alternate) of
+          (N1BRaw tag graph llvm bytes [sourceDigest,_,_,_],
+           N1BRaw otherTag otherGraph otherLLVM otherBytes
+             [otherSourceDigest,graphDigest,moduleDigest,textDigest]) ->
+            let rebound = N1BRaw tag otherGraph otherLLVM otherBytes
+                  [sourceDigest,graphDigest,moduleDigest,textDigest]
+            in tag == otherTag && sourceDigest /= otherSourceDigest
+              && graph /= otherGraph && llvm /= otherLLVM && bytes /= otherBytes
+              && bothEntriesAdmit closedStageId 4294836225 candidate
+              && verifyN1BRaw target file candidate (n1bRaw alternate) == Right alternate
+              && verifyN1BRaw target file originalSource rebound ==
+                   Left (RunnableClosedUIntError
+                     (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+          _ -> False
+        Left _ -> False
+
+-- An out-of-range literal is not an arithmetic operation failure; do not
+-- truncate it or proceed into the independently invalid right child. The
+-- non-ASCII comment moves the byte coordinate but not the Text coordinate.
+n1bLiteralBeforeOperation :: Bool
+n1bLiteralBeforeOperation = all check supportedCompilerTargets
+  where
+    file = "n1b-literal-before-operation.phil"
+    source = arithSource "// é\nreturn 4294967296+(0-1);"
+    expected = Left (RunnableClosedUIntError
+      (ClosedUIntLiteral "s0:rL" (UIntExtent 6 7 42 52 43 53)
+        "4294967296" (ClosedUIntLiteralOutOfRange 32 4294967296)))
+    check target =
+      case compileN1BForTarget target file (arithSource "return 4294967295*0;") of
+        Right carrier -> compileN1BForTarget target file source == expected
+          && verifyN1BRaw target file source (n1bRaw carrier) == expected
+        Left _ -> False
+
+-- Precedence and associativity determine which intermediate values must
+-- be representable, even for mathematically equivalent product groupings.
+-- Pin the accepted SSA operands and the exact operation refusal for a
+-- contrasting grouping of each case.
+n1bGroupingRangeBoundaries :: Bool
+n1bGroupingRangeBoundaries = all check supportedCompilerTargets
+  where
+    file = "n1b-grouping-range.phil"
+    check target = all (exercise target) fixtures
+    exercise target (accepted, value, rows, rejected, refusal) =
+      let good = arithSource accepted
+          bad = arithSource rejected
+          expected = RunnableClosedUIntError refusal
+      in case (compileN1BForTarget target file good,
+               compileRunnableForTarget target file good) of
+        (Right checked, Right runnable) ->
+          drop 2 (Text.lines (n1bLLVMText checked)) ==
+            (["define i32 @main() {", "entry:"] ++ rows ++ ["  ret i32 %n1b4", "}"])
+          && verifyN1BRaw target file good (n1bRaw checked) == Right checked
+          && runnableResult runnable == RunnableScalar (ScalarUInt 32)
+          && stageContractId (systemsArtifactStageContract (runnableSystemsArtifact runnable)) == closedStageId
+          && arithResult value runnable
+          && verifyRunnableSourceProjection file good (runnableSystemsArtifact runnable) == Right ()
+          && compileN1BForTarget target file bad == Left expected
+          && verifyN1BRaw target file bad (n1bRaw checked) == Left expected
+          && compileRunnableForTarget target file bad == Left expected
+          && verifyRunnableSourceProjection file bad (runnableSystemsArtifact runnable) == Left expected
+        _ -> False
+    range i j start end = UIntExtent i j start end start end
+    fails identity whole operator op lhs rhs result =
+      ClosedUIntOperation identity whole operator op lhs rhs result (ClosedUIntResultOutOfRange 32 result)
+    fixtures =
+      [ ("return 4294967295-4294967295+1;", 1,
+          [ "  %n1b0 = add i32 0, 4294967295"
+          , "  %n1b1 = add i32 0, 4294967295"
+          , "  %n1b2 = sub i32 %n1b0, %n1b1"
+          , "  %n1b3 = add i32 0, 1"
+          , "  %n1b4 = add i32 %n1b2, %n1b3"
+          ],
+          "return 4294967295-(4294967295+1);",
+          fails "s0:rRG" (range 9 12 49 61) (range 10 11 59 60)
+            ClosedUIntAdd 4294967295 1 4294967296)
+      , ("return 4294967295-65535*65537;", 0,
+          [ "  %n1b0 = add i32 0, 4294967295"
+          , "  %n1b1 = add i32 0, 65535"
+          , "  %n1b2 = add i32 0, 65537"
+          , "  %n1b3 = mul i32 %n1b1, %n1b2"
+          , "  %n1b4 = sub i32 %n1b0, %n1b3"
+          ],
+          "return (4294967295-65535)*65537;",
+          fails "s0:r" (range 6 13 37 61) (range 11 12 55 56)
+            ClosedUIntMultiply 4294901760 65537 281474976645120)
+      , ("return 65536*(65536*0);", 0,
+          [ "  %n1b0 = add i32 0, 65536"
+          , "  %n1b1 = add i32 0, 65536"
+          , "  %n1b2 = add i32 0, 0"
+          , "  %n1b3 = mul i32 %n1b1, %n1b2"
+          , "  %n1b4 = mul i32 %n1b0, %n1b3"
+          ],
+          "return 65536*65536*0;",
+          fails "s0:rL" (range 6 9 37 48) (range 7 8 42 43)
+            ClosedUIntMultiply 65536 65536 4294967296)
+      ]
+
+-- maxBound squared exceeds signed 64-bit range. Neither a narrowed host
+-- multiplication nor the enclosing multiplication by zero may turn this
+-- into success. The legal counterpart uses the same distinct max-valued
+-- bindings, and their subtraction must preserve both register identities.
+n1bFullWidthProductRefusal :: Bool
+n1bFullWidthProductRefusal = all check supportedCompilerTargets
+  where
+    file = "n1b-max-product.phil"
+    prefix = "let a=4294967295; let b=4294967295; return (a // é\n "
+    good = arithSource (prefix <> "- b)*0;")
+    bad = arithSource (prefix <> "* b)*0;")
+    expected = RunnableClosedUIntError
+      (ClosedUIntOperation "s2:rLG" (UIntExtent 17 20 74 85 74 86)
+        (UIntExtent 18 19 82 84 83 85) ClosedUIntMultiply
+        4294967295 4294967295 18446744065119617025
+        (ClosedUIntResultOutOfRange 32 18446744065119617025))
+    check target =
+      case (compileN1BForTarget target file good,
+            compileRunnableForTarget target file good) of
+        (Right checked,Right runnable) ->
+          drop 2 (Text.lines (n1bLLVMText checked)) ==
+            [ "define i32 @main() {", "entry:"
+            , "  %n1b0 = add i32 0, 4294967295"
+            , "  %n1b1 = add i32 0, 4294967295"
+            , "  %n1b2 = sub i32 %n1b0, %n1b1"
+            , "  %n1b3 = add i32 0, 0"
+            , "  %n1b4 = mul i32 %n1b2, %n1b3"
+            , "  ret i32 %n1b4", "}"
+            ]
+          && verifyN1BRaw target file good (n1bRaw checked) == Right checked
+          && arithResult 0 runnable
+          && verifyRunnableSourceProjection file good (runnableSystemsArtifact runnable) == Right ()
+          && compileN1BForTarget target file bad == Left expected
+          && verifyN1BRaw target file bad (n1bRaw checked) == Left expected
+          && compileRunnableForTarget target file bad == Left expected
+          && verifyRunnableSourceProjection file bad (runnableSystemsArtifact runnable) == Left expected
+        _ -> False
+
+-- Equal Text lengths and identical token spellings, values, SSA register
+-- order and LLVM bytes do not imply equal source graph extents. Change
+-- only a comment's UTF-8 width within the nested subtraction, then replay
+-- each independently checked graph under the other's source commitment.
+n1bUTF8GraphReplay :: Bool
+n1bUTF8GraphReplay = all check supportedCompilerTargets
+  where
+    file = "n1b-utf8-graph.phil"
+    fixture comment = arithSource
+      ("let a=4294967295; let b=4294967295; return (a // " <> comment <> "\n - b)*a;")
+    ascii = fixture "e"
+    unicode = fixture "é"
+    check target =
+      case (compileN1BForTarget target file ascii, compileN1BForTarget target file unicode) of
+        (Right first,Right second) -> case (n1bRaw first,n1bRaw second) of
+          (N1BRaw tag graph llvm bytes [src,graphDigest,moduleDigest,textDigest],
+           N1BRaw otherTag otherGraph otherLLVM otherBytes
+             [otherSrc,otherGraphDigest,otherModuleDigest,otherTextDigest]) ->
+            Text.length ascii == Text.length unicode
+            && tag == otherTag && src /= otherSrc
+            && graph /= otherGraph && graphDigest /= otherGraphDigest
+            && llvm == otherLLVM && bytes == otherBytes
+            && moduleDigest == otherModuleDigest && textDigest == otherTextDigest
+            && bothEntriesAdmit closedStageId 0 ascii
+            && bothEntriesAdmit closedStageId 0 unicode
+            && verifyN1BRaw target file ascii (n1bRaw first) == Right first
+            && verifyN1BRaw target file unicode (n1bRaw second) == Right second
+            && verifyN1BRaw target file ascii
+                 (N1BRaw tag otherGraph llvm bytes [src,otherGraphDigest,moduleDigest,textDigest])
+                 == refusal
+            && verifyN1BRaw target file unicode
+                 (N1BRaw tag graph otherLLVM otherBytes [otherSrc,graphDigest,otherModuleDigest,otherTextDigest])
+                 == refusal
+          _ -> False
+        _ -> False
+    refusal = Left (RunnableClosedUIntError
+      (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+
+-- Both a and b reference the same computed root, not merely equal integer
+-- values in distinct registers. Rebinding c to the other alias is invisible
+-- in the LLVM module and text, yet changes its immediate lexical lineage.
+n1bImmediateAliasReplay :: Bool
+n1bImmediateAliasReplay = all check supportedCompilerTargets
+  where
+    file = "n1b-immediate-alias.phil"
+    fixture alias = arithSource
+      ("let root=65535*65537; let a=(root); let b=root; let c=(" <> alias <> "); return c-0;")
+    first = fixture "a"
+    second = fixture "b"
+    check target =
+      case (compileN1BForTarget target file first, compileN1BForTarget target file second,
+            compileRunnableForTarget target file first, compileRunnableForTarget target file second) of
+        (Right original,Right alternate,Right firstRunnable,Right secondRunnable) ->
+          case (n1bRaw original,n1bRaw alternate) of
+            (N1BRaw tag graph llvm bytes [src,graphDigest,moduleDigest,textDigest],
+             N1BRaw otherTag otherGraph otherLLVM otherBytes
+               [otherSrc,otherGraphDigest,otherModuleDigest,otherTextDigest]) ->
+                let firstArtifact = runnableSystemsArtifact firstRunnable
+                    secondArtifact = runnableSystemsArtifact secondRunnable
+                in tag == otherTag && src /= otherSrc
+                  && graph /= otherGraph && graphDigest /= otherGraphDigest
+                  && llvm == otherLLVM && bytes == otherBytes
+                  && moduleDigest == otherModuleDigest && textDigest == otherTextDigest
+                  && drop 2 (Text.lines bytes) ==
+                    [ "define i32 @main() {", "entry:"
+                    , "  %n1b0 = add i32 0, 65535"
+                    , "  %n1b1 = add i32 0, 65537"
+                    , "  %n1b2 = mul i32 %n1b0, %n1b1"
+                    , "  %n1b3 = add i32 0, 0"
+                    , "  %n1b4 = sub i32 %n1b2, %n1b3"
+                    , "  ret i32 %n1b4", "}"
+                    ]
+                  && verifyN1BRaw target file first (n1bRaw original) == Right original
+                  && verifyN1BRaw target file second (n1bRaw alternate) == Right alternate
+                  && verifyN1BRaw target file first
+                       (N1BRaw tag otherGraph llvm bytes [src,otherGraphDigest,moduleDigest,textDigest])
+                       == refusal
+                  && verifyN1BRaw target file second
+                       (N1BRaw tag graph otherLLVM otherBytes [otherSrc,graphDigest,otherModuleDigest,otherTextDigest])
+                       == refusal
+                  && arithResult 4294967295 firstRunnable && arithResult 4294967295 secondRunnable
+                  && systemsArtifactProgram firstArtifact == systemsArtifactProgram secondArtifact
+                  && verifyRunnableSourceProjection file first firstArtifact == Right ()
+                  && verifyRunnableSourceProjection file second secondArtifact == Right ()
+                  && verifyRunnableSourceProjection file first secondArtifact ==
+                       Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+            _ -> False
+        _ -> False
+    refusal = Left (RunnableClosedUIntError
+      (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+
+-- A legal carrier never permits a duplicate binder, or resolution of a
+-- later binder by value. Pin the source-derived refusal before a competing
+-- invalid arithmetic operation, in the producer and independent verifier
+-- of each route. In the duplicate case, even the duplicate RHS is invalid.
+n1bBindingOrderRefusals :: Bool
+n1bBindingOrderRefusals = all check supportedCompilerTargets
+  where
+    file = "n1b-binding-order.phil"
+    good = arithSource "let a=4294967295; let b=(a); return b-a;"
+    check target =
+      case (compileN1BForTarget target file good,compileRunnableForTarget target file good) of
+        (Right checked,Right runnable) ->
+          verifyN1BRaw target file good (n1bRaw checked) == Right checked
+          && arithResult 0 runnable
+          && all (refuses target (n1bRaw checked) (runnableSystemsArtifact runnable)) fixtures
+        _ -> False
+    refuses target raw artifact (body, refusal) =
+      let source = arithSource body
+          expected = RunnableClosedUIntError refusal
+      in compileN1BForTarget target file source == Left expected
+        && verifyN1BRaw target file source raw == Left expected
+        && compileRunnableForTarget target file source == Left expected
+        && verifyRunnableSourceProjection file source artifact == Left expected
+    fixtures =
+      [ ("let a=4294967295; let a=4294967295+1; return 0+0;",
+          ClosedUIntDuplicate "a")
+      , ("let a=(b); let b=4294967295; return b+1;",
+          ClosedUIntUnbound "s0:rG" "b")
+      , ("let a=4294967295; return (b)+(a+1);",
+          ClosedUIntUnbound "s1:rLG" "b")
+      ]
