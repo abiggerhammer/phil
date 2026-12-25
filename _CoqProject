@@ -41,3 +41,7 @@ proof/Phil/LLVM/RuntimeSymbolIdentity.v
 proof/Phil/LLVM/RecognizedRecordCertification.v
 proof/Phil/LLVM/ExactReceive.v
 proof/Phil/LLVM/ExactReceiveCertification.v
+
+proof/Phil/Core/NumericSemantics.v
+proof/Phil/Core/NumericSemanticsImplementation.v
+proof/Phil/Surface/ClosedU32FirstRangeFailure.v
