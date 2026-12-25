@@ -75,6 +75,8 @@ main = do
     , test "experimental closed U32 SSA realizes binary instructions and rejects mutated evidence" n1bOrderedAndRefusals
     , test "closed U32 SSA verifier independently refuses graph and module substitutions" n1bIndependentLayerRefusals
     , test "closed U32 SSA refuses unused and subsequently repaired out-of-range intermediates" n1bIntermediateRangeRefusals
+    , test "closed U32 SSA preserves full-width ordered operands and distinct equal binders" n1bFullWidthOrdered
+    , test "closed U32 SSA producer and verifier refuse multiply overflow and subtraction underflow before repair" n1bRangeVerifierRefusals
     , test "closed U32 parse guidance preserves accepted syntax and typed refusals" closedParseGuidance
     , test "closed U32 rejects unsupported headers and multiple components" closedHeaderRefusals
     , test "same-result legacy and arithmetic artifacts cannot cross the source route gate" closedSwapRefusals
@@ -1119,4 +1121,63 @@ n1bIntermediateRangeRefusals =
         Left (RunnableClosedUIntError
           (ClosedUIntOperation _ _ _ ClosedUIntAdd 4294967295 1 4294967296
             (ClosedUIntResultOutOfRange 32 4294967296))) -> True
+        _ -> False
+
+-- The maximum is reached by a real multiplication, not by literal folding.
+-- The independently declared equal value must retain its own register, while
+-- the grouped alias must reuse the computed register. The final subtraction
+-- is noncommutative with unequal operands; swapping it would underflow.
+n1bFullWidthOrdered :: Bool
+n1bFullWidthOrdered = all admits supportedCompilerTargets
+  where
+    file = "n1b-full-width.phil"
+    source = arithSource
+      "let top=65535*65537; let equal=4294967295; let alias=(top); let diff=equal-alias; return (alias-1)+diff;"
+    admits target = case compileN1BForTarget target file source of
+      Right checked ->
+        drop 2 (Text.lines (n1bLLVMText checked)) == expectedBody
+          && verifyN1BRaw target file source (n1bRaw checked) == Right checked
+          && bothEntriesAdmit closedStageId 4294967294 source
+      Left _ -> False
+    expectedBody =
+      [ "define i32 @main() {"
+      , "entry:"
+      , "  %n1b0 = add i32 0, 65535"
+      , "  %n1b1 = add i32 0, 65537"
+      , "  %n1b2 = mul i32 %n1b0, %n1b1"
+      , "  %n1b3 = add i32 0, 4294967295"
+      , "  %n1b4 = sub i32 %n1b3, %n1b2"
+      , "  %n1b5 = add i32 0, 1"
+      , "  %n1b6 = sub i32 %n1b2, %n1b5"
+      , "  %n1b7 = add i32 %n1b6, %n1b4"
+      , "  ret i32 %n1b7"
+      , "}"
+      ]
+
+-- Use a real, accepted carrier as the verifier input. The invalid source
+-- must fail at its first out-of-range operation, not merely at the later
+-- carrier equality check. These cover the two operators absent from the
+-- existing intermediate-overflow SSA test.
+n1bRangeVerifierRefusals :: Bool
+n1bRangeVerifierRefusals = all checkTarget supportedCompilerTargets
+  where
+    file = "n1b-range-verifier.phil"
+    checkTarget target =
+      case compileN1BForTarget target file (arithSource "return 0+0;") of
+        Right checked -> all (rejects target (n1bRaw checked))
+          [ ("let a=65536; let b=65536; let dead=a*b; return 0+0;",
+              ClosedUIntMultiply, 65536, 65536, 4294967296)
+          , ("let a=1; let b=0; return (b-a)*0;",
+              ClosedUIntSubtract, 0, 1, -1)
+          ]
+        Left _ -> False
+    rejects target raw (body, operator, lhs, rhs, result) =
+      let source = arithSource body
+      in case (compileN1BForTarget target file source, verifyN1BRaw target file source raw) of
+        (Left producerError@(RunnableClosedUIntError
+          (ClosedUIntOperation _ _ _ actualOp actualLhs actualRhs actualResult
+            (ClosedUIntResultOutOfRange 32 refused))), Left verifierError) ->
+            producerError == verifierError
+              && (actualOp, actualLhs, actualRhs, actualResult, refused)
+                   == (operator, lhs, rhs, result, result)
         _ -> False
