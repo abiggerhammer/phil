@@ -1,0 +1,500 @@
+name: Phil local CI pilot
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    if: github.ref == 'refs/heads/main'
+    runs-on: phil-lurch
+    timeout-minutes: 60
+    env:
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
+    defaults:
+      run:
+        shell: bash
+        working-directory: phil
+    steps:
+      - name: Check out dispatched Phil commit
+        working-directory: .
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = abiggerhammer/phil
+          test "$GITHUB_REF" = refs/heads/main
+          git init --quiet phil
+          git -C phil fetch --depth 1 --no-tags \
+            https://github.com/abiggerhammer/phil.git "$GITHUB_SHA"
+          git -C phil checkout --detach FETCH_HEAD
+          test "$(git -C phil rev-parse HEAD)" = "$GITHUB_SHA"
+          git -C phil log -1 --format='Phil source: %H %s'
+
+      - name: Set up cached Haskell toolchain
+        run: |
+          set -euo pipefail
+          tool=/opt/phil-toolchain
+          export PATH="$tool/ghc/bin:$tool/bin:$PATH"
+          test "$(ghc --numeric-version)" = 9.6.7
+          test "$(cabal --numeric-version)" = 3.18.1.0
+          df -h "$RUNNER_TEMP" .
+          cache="$RUNNER_TEMP/phil-cabal"
+          tmp="$RUNNER_TEMP/phil-tmp"
+          mkdir -p "$cache/packages" "$cache/store" "$cache/logs" "$tmp"
+          cp -a --no-preserve=ownership "$tool/hackage/." "$cache/packages/"
+          chmod -R u+rwX "$cache/packages"
+          cat > "$cache/config" <<EOF
+          repository hackage.haskell.org
+            url: https://hackage.haskell.org/
+            secure: True
+          remote-repo-cache: $cache/packages
+          store-dir: $cache/store
+          logs-dir: $cache/logs
+          EOF
+          # The production CI project currently selects a differently named
+          # online mirror on Linux. Use the already populated secure cache
+          # in this disposable checkout instead. Preserve the package set
+          # and the actual lint project options.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("cabal.project")
+          s = p.read_text()
+          workaround = (
+              "repository phil-ci-hackage-direct\n"
+              "  url: https://hackage.haskell.org/\n"
+              "  secure: False\n\n"
+              "active-repositories: hackage.haskell.org\n\n"
+              "if os(linux) && impl(ghc == 9.6.7)\n"
+              "  active-repositories: phil-ci-hackage-direct"
+          )
+          if "phil-ci-hackage-direct" in s:
+              assert s.count(workaround) == 1, "Phil changed the CI repository workaround; adjust offline configuration"
+              s = s.replace(workaround, "active-repositories: hackage.haskell.org")
+          elif "active-repositories:" not in s:
+              s += "\nactive-repositories: hackage.haskell.org\n"
+          p.write_text(s.rstrip() + "\nwith-compiler: /opt/phil-toolchain/ghc/bin/ghc\n")
+          p = Path("cabal.project.ci")
+          p.write_text(p.read_text().rstrip()
+                       + "\nactive-repositories: hackage.haskell.org\n"
+                       + "with-compiler: /opt/phil-toolchain/ghc/bin/ghc\n")
+          PY
+          cp "$tool/phil.project.freeze" cabal.project.freeze
+          cp "$tool/phil.project.freeze" cabal.project.ci.freeze
+          {
+            printf 'CABAL_DIR=%s\n' "$cache"
+            printf 'CABAL_CONFIG=%s\n' "$cache/config"
+            printf 'TMPDIR=%s\n' "$tmp"
+            printf 'GHC_ENVIRONMENT=-\n'
+          } >> "$GITHUB_ENV"
+          printf '%s\n' "$tool/ghc/bin" "$tool/bin" >> "$GITHUB_PATH"
+          echo "Using preinstalled GHC and offline Hackage cache."
+          ghc --version
+          cabal --version
+
+      - name: Fast PR supersession policy preflight
+        run: |
+          python3 scripts/ci/test_pr_concurrency.py
+          python3 scripts/ci/check_pr_concurrency.py
+
+      - name: Install and verify LLVM 18
+        run: bash scripts/ci/setup-llvm18.sh
+
+      - name: Build
+        run: cabal --config-file="$CABAL_CONFIG" build all --enable-tests --no-offline -j8
+
+      - name: Haskell lint
+        run: cabal --config-file="$CABAL_CONFIG" build all --enable-tests --project-file=cabal.project.ci --no-offline -j8
+
+      - name: Test
+        run: cabal --config-file="$CABAL_CONFIG" test all --test-show-details=direct --no-offline -j8
+
+      - name: Phase 1 import noninterference conformance
+        run: cabal exec -- runghc -isrc test/Phase1ImportNoninterferenceMain.hs
+
+      - name: Phase 1 architecture instantiation conformance
+        run: cabal exec -- runghc -isrc test/Phase1ArchitectureInstantiationMain.hs
+
+      - name: Phase 1 architecture rename identity conformance
+        run: cabal exec -- runghc -isrc test/Phase1ArchitectureRenameIdentityMain.hs
+
+      - name: Phase 1 architecture interface validity conformance
+        run: cabal exec -- runghc -isrc test/Phase1ArchitectureInterfaceValidityMain.hs
+
+      - name: Phase 1 architecture definition replacement conformance
+        run: cabal exec -- runghc -isrc test/Phase1ArchitectureDefinitionReplacementMain.hs
+
+      - name: Phase 1 architecture sibling noninterference conformance
+        run: cabal exec -- runghc -isrc test/Phase1ArchitectureSiblingNoninterferenceMain.hs
+
+      - name: Phase 1 architecture provider replacement conformance
+        run: cabal exec -- runghc -isrc test/Phase1ArchitectureProviderReplacementMain.hs
+
+      - name: Phase 1 protocol exact action conformance
+        run: cabal exec -- runghc -Wall -Werror -isrc test/Phase1ProtocolExactActionMain.hs
+
+      - name: Phase 1 protocol identity separation conformance
+        run: cabal exec -- runghc -Wall -Werror -isrc test/Phase1ProtocolIdentitySeparationMain.hs
+
+      - name: Phase 1 protocol generic endpoint conformance
+        run: cabal exec -- runghc -Wall -Werror -isrc test/Phase1ProtocolGenericEndpointMain.hs
+
+      - name: Phase 1 protocol projection conformance
+        run: cabal exec -- runghc -Wall -Werror -isrc test/Phase1ProtocolProjectionMain.hs
+
+      - name: Phase 1 protocol stale endpoint conformance
+        run: cabal exec -- runghc -Wall -Werror -isrc test/Phase1ProtocolStaleEndpointMain.hs
+
+      - name: Phase 1 protocol guarded transition conformance
+        run: cabal exec -- runghc -Wall -Werror -isrc test/Phase1ProtocolGuardedTransitionMain.hs
+
+      - name: Phase 1 generic structural conformance
+        run: cabal exec -- runghc -isrc test/Phase1GenericStructuralMain.hs
+
+      - name: Phase 1 generic requirement stability conformance
+        run: cabal exec -- runghc -isrc test/Phase1GenericRequirementsMain.hs
+
+      - name: Phase 1 generic instantiation conformance
+        run: cabal exec -- runghc -isrc test/Phase1GenericInstantiationMain.hs
+
+      - name: Phase 1 generic identity conformance
+        run: cabal exec -- runghc -isrc test/Phase1GenericIdentityMain.hs
+
+      - name: Phase 1 callable capture and effect conformance
+        run: cabal exec -- runghc -isrc test/Phase1CallableCaptureEffectsMain.hs
+
+      - name: Phase 1 callable transition conformance
+        run: cabal exec -- runghc -isrc test/Phase1CallableTransitionsMain.hs
+
+      - name: Phase 1 callable effect bound conformance
+        run: cabal exec -- runghc -isrc test/Phase1CallableEffectBoundMain.hs
+
+      - name: Phase 1 callable scope conformance
+        run: cabal exec -- runghc -isrc test/Phase1CallableScopeMain.hs
+
+      - name: Phase 1 callable refinement conformance
+        run: cabal exec -- runghc -isrc test/Phase1CallableRefinementMain.hs
+
+      - name: Phase 1 callable recursion conformance
+        run: cabal exec -- runghc -isrc test/Phase1CallableRecursionMain.hs
+
+      - name: Phase 1 foreign callable qualification conformance
+        run: cabal exec -- runghc -isrc test/Phase1ForeignCallableQualificationMain.hs
+
+      - name: Phase 1 callable lowering conformance
+        run: cabal exec -- runghc -isrc test/Phase1CallableLoweringMain.hs
+
+      - name: Phase 1 authority possession conformance
+        run: cabal exec -- runghc -isrc test/Phase1AuthorityPossessionMain.hs
+
+      - name: Phase 1 authority attenuation conformance
+        run: cabal exec -- runghc -isrc test/Phase1AuthorityAttenuationMain.hs
+
+      - name: Phase 1 authority confinement conformance
+        run: cabal exec -- runghc -isrc test/Phase1AuthorityConfinementMain.hs
+
+      - name: Phase 1 provider semantic qualification conformance
+        run: cabal exec -- runghc -isrc test/Phase1ProviderQualificationMain.hs
+      - name: Phase 1 provider state simulation conformance
+        run: cabal exec -- runghc -isrc test/Phase1ProviderStateQualificationMain.hs
+
+      - name: Phase 1 provider-wide law conformance
+        run: cabal exec -- runghc -isrc test/Phase1ProviderLawQualificationMain.hs
+
+      - name: Phase 1 provider lifecycle conformance
+        run: cabal exec -- runghc -isrc test/Phase1ProviderLifecycleQualificationMain.hs
+
+      - name: Phase 1 provider authority confinement conformance
+        run: cabal exec -- runghc -isrc test/Phase1ProviderAuthorityQualificationMain.hs
+
+      - name: Phase 1 provider evidence competence conformance
+        run: cabal exec -- runghc -isrc test/Phase1ProviderEvidenceQualificationMain.hs
+
+      - name: Phase 1 provider qualification identity conformance
+        run: cabal exec -- runghc -isrc test/Phase1ProviderQualificationIdentityMain.hs
+
+      - name: Phase 1 provider qualification dependency conformance
+        run: cabal exec -- runghc -isrc test/Phase1ProviderQualificationDependencyMain.hs
+
+      - name: Phase 1 provider cross-target reuse conformance
+        run: cabal exec -- runghc -isrc test/Phase1ProviderQualificationTargetReuseMain.hs
+
+      - name: Phase 1 provider admission applicability conformance
+        run: cabal exec -- runghc -isrc test/Phase1ProviderQualificationApplicabilityMain.hs
+
+      - name: Phase 1 provider replacement qualification conformance
+        run: cabal exec -- runghc -isrc test/Phase1ProviderReplacementQualificationMain.hs
+
+      - name: Phase 1 Steve provider qualification conformance
+        run: cabal exec -- runghc -isrc test/Phase1SteveProviderQualificationMain.hs
+
+      - name: Phase 1 generic Systems/StageContract conformance
+        run: cabal exec -- runghc -isrc test/Phase1GenericSystemsStageMain.hs
+
+      - name: Phase 1 Systems semantic subject correspondence
+        run: cabal exec -- runghc -isrc test/Phase1SubjectCorrespondenceMain.hs
+
+      - name: Phase 1 Systems provider call correspondence
+        run: cabal exec -- runghc -isrc test/Phase1ProviderCallCorrespondenceMain.hs
+
+      - name: Phase 1 Systems authority/effect correspondence
+        run: cabal exec -- runghc -isrc test/Phase1AuthorityEffectCorrespondenceMain.hs
+
+      - name: Phase 1 Systems branch resource/failure correspondence
+        run: cabal exec -- runghc -isrc test/Phase1BranchResourceFailureMain.hs
+
+      - name: Phase 1 Systems control-state projection
+        run: cabal exec -- runghc -isrc test/Phase1ControlStateProjectionMain.hs
+
+      - name: Phase 1 Systems protocol state correspondence
+        run: cabal exec -- runghc -isrc test/Phase1ProtocolStateCorrespondenceMain.hs
+
+      - name: Phase 1 Systems boundary owner/length/commit correspondence
+        run: cabal exec -- runghc -isrc test/Phase1BoundaryCommitCorrespondenceMain.hs
+
+      - name: Phase 1 Systems evidence subject transfer
+        run: cabal exec -- runghc -isrc test/Phase1EvidenceSubjectTransferMain.hs
+
+      - name: Phase 1 Systems evidence erasure
+        run: cabal exec -- runghc -isrc test/Phase1EvidenceErasureMain.hs
+
+      - name: Phase 1 Systems assumption dependency
+        run: cabal exec -- runghc -isrc test/Phase1AssumptionDependencyMain.hs
+
+      - name: Phase 1 Systems target strengthening
+        run: cabal exec -- runghc -isrc test/Phase1TargetStrengtheningMain.hs
+
+      - name: Phase 1 Systems runtime claim binding
+        run: cabal exec -- runghc -isrc test/Phase1RuntimeClaimBindingMain.hs
+
+      - name: Phase 1 Systems primitive reuse
+        run: cabal exec -- runghc -isrc test/Phase1RuntimePrimitiveReuseMain.hs
+
+      - name: Phase 1 Systems staging effects
+        run: cabal exec -- runghc -isrc test/Phase1StagingEffectMain.hs
+
+      - name: Phase 1 Systems cost attribution
+        run: cabal exec -- runghc -isrc test/Phase1CostAttributionMain.hs
+
+      - name: Phase 1 Systems next-stage requirements
+        run: cabal exec -- runghc -isrc test/Phase1NextStageRequirementMain.hs
+
+      - name: Phase 1 Systems final revision closure
+        run: cabal exec -- runghc -isrc test/Phase1StageClosureMain.hs
+
+      - name: Verify LLVM and run Phil programs
+        run: bash scripts/ci/phase0-llvm-runtime-smoke.sh
+
+  proof-and-certify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: phil-lurch
+    timeout-minutes: 60
+    env:
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
+    defaults:
+      run:
+        shell: bash
+        working-directory: phil
+    steps:
+
+      - name: Check out dispatched Phil commit
+        working-directory: .
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = abiggerhammer/phil
+          test "$GITHUB_REF" = refs/heads/main
+          git init --quiet phil
+          git -C phil fetch --depth 1 --no-tags \
+            https://github.com/abiggerhammer/phil.git "$GITHUB_SHA"
+          git -C phil checkout --detach FETCH_HEAD
+          test "$(git -C phil rev-parse HEAD)" = "$GITHUB_SHA"
+          git -C phil log -1 --format='Phil source: %H %s'
+
+      - name: Check proof corpus with Rocq 9.2.1
+        run: |
+          set -euo pipefail
+          export PATH="/home/rocq/.opam/4.14.2+flambda/bin:$PATH"
+          rocq --version
+          rocq --version | grep -Eq 'version 9[.]2[.]1$'
+          rocq c -Q proof/Phil Phil proof/Phil/Core/Syntax.v
+          rocq c -Q proof/Phil Phil proof/Phil/Core/Scalar.v
+          rocq c -Q proof/Phil Phil proof/Phil/Core/Session.v
+          rocq c -Q proof/Phil Phil proof/Phil/Core/Context.v
+          rocq c -Q proof/Phil Phil proof/Phil/Core/Process.v
+          rocq c -Q proof/Phil Phil proof/Phil/Core/SessionLabel.v
+          rocq c -Q proof/Phil Phil proof/Phil/Core/SessionStep.v
+          rocq c -Q proof/Phil Phil proof/Phil/Core/Recognition.v
+          rocq c -Q proof/Phil Phil proof/Phil/Core/RecognitionLoan.v
+          rocq c -Q proof/Phil Phil proof/Phil/Core/ContextJoin.v
+          rocq c -Q proof/Phil Phil proof/Phil/Core/ProcessJoin.v
+          rocq c -Q proof/Phil Phil proof/Phil/Core/ProcessTerminal.v
+          rocq c -Q proof/Phil Phil proof/Phil/Core/Discharge.v
+          rocq c -Q proof/Phil Phil proof/Phil/Core/DecisionSound.v
+          rocq c -Q proof/Phil Phil proof/Phil/Core/SessionRec.v
+          rocq c -Q proof/Phil Phil proof/Phil/Core/Focusing.v
+          rocq c -Q proof/Phil Phil proof/Phil/Surface/Elaboration.v
+          rocq c -Q proof/Phil Phil proof/Phil/Surface/Checking.v
+          rocq c -Q proof/Phil Phil proof/Phil/Surface/ScopeJoin.v
+          rocq c -Q proof/Phil Phil proof/Phil/Surface/FreshOwnership.v
+          rocq c -Q proof/Phil Phil proof/Phil/Surface/SystemsProjection.v
+          rocq c -Q proof/Phil Phil proof/Phil/Assurance/Manifest.v
+          rocq c -Q proof/Phil Phil proof/Phil/Assurance/EvidenceUse.v
+          rocq c -Q proof/Phil Phil proof/Phil/Systems/Identity.v
+          rocq c -Q proof/Phil Phil proof/Phil/Systems/FactDisposition.v
+          rocq c -Q proof/Phil Phil proof/Phil/Systems/Ownership.v
+          rocq c -Q proof/Phil Phil proof/Phil/Systems/Runtime.v
+          rocq c -Q proof/Phil Phil proof/Phil/Systems/Scalar.v
+          rocq c -Q proof/Phil Phil proof/Phil/Systems/ScalarDataflow.v
+          rocq c -Q proof/Phil Phil proof/Phil/Systems/FieldProjection.v
+          rocq c -Q proof/Phil Phil proof/Phil/Systems/RecognizedRecord.v
+          rocq c -Q proof/Phil Phil proof/Phil/LLVM/Identity.v
+          rocq c -Q proof/Phil Phil proof/Phil/LLVM/Preservation.v
+          rocq c -Q proof/Phil Phil proof/Phil/LLVM/FieldProjection.v
+          rocq c -Q proof/Phil Phil proof/Phil/LLVM/Strengthening.v
+          rocq c -Q proof/Phil Phil proof/Phil/LLVM/Certification.v
+          rocq c -Q proof/Phil Phil proof/Phil/LLVM/Scalar.v
+          rocq c -Q proof/Phil Phil proof/Phil/LLVM/RecognizedRecordABI.v
+          rocq c -Q proof/Phil Phil proof/Phil/LLVM/RuntimeSymbolIdentity.v
+          rocq c -Q proof/Phil Phil proof/Phil/LLVM/RecognizedRecordCertification.v
+
+      - name: Stage checked Rocq proof objects
+        run: |
+          mkdir -p rocq-checked/core-scalar
+          mkdir -p rocq-checked/systems-field-projection
+          mkdir -p rocq-checked/llvm-field-projection
+          mkdir -p rocq-checked/systems-recognized-record
+          mkdir -p rocq-checked/llvm-recognized-record-abi
+          mkdir -p rocq-checked/llvm-runtime-symbol-identity
+          cp proof/Phil/Core/Scalar.v rocq-checked/core-scalar/Scalar.v
+          cp proof/Phil/Core/Scalar.vo rocq-checked/core-scalar/Scalar.vo
+          cp proof/Phil/Systems/FieldProjection.v rocq-checked/systems-field-projection/FieldProjection.v
+          cp proof/Phil/Systems/FieldProjection.vo rocq-checked/systems-field-projection/FieldProjection.vo
+          cp proof/Phil/LLVM/FieldProjection.v rocq-checked/llvm-field-projection/FieldProjection.v
+          cp proof/Phil/LLVM/FieldProjection.vo rocq-checked/llvm-field-projection/FieldProjection.vo
+          cp proof/Phil/Systems/RecognizedRecord.v rocq-checked/systems-recognized-record/RecognizedRecord.v
+          cp proof/Phil/Systems/RecognizedRecord.vo rocq-checked/systems-recognized-record/RecognizedRecord.vo
+          cp proof/Phil/LLVM/RecognizedRecordABI.v rocq-checked/llvm-recognized-record-abi/RecognizedRecordABI.v
+          cp proof/Phil/LLVM/RecognizedRecordABI.vo rocq-checked/llvm-recognized-record-abi/RecognizedRecordABI.vo
+          cp proof/Phil/LLVM/RuntimeSymbolIdentity.v rocq-checked/llvm-runtime-symbol-identity/RuntimeSymbolIdentity.v
+          cp proof/Phil/LLVM/RuntimeSymbolIdentity.vo rocq-checked/llvm-runtime-symbol-identity/RuntimeSymbolIdentity.vo
+
+      - name: Set up cached Haskell toolchain
+        run: |
+          set -euo pipefail
+          tool=/opt/phil-toolchain
+          export PATH="$tool/ghc/bin:$tool/bin:$PATH"
+          test "$(ghc --numeric-version)" = 9.6.7
+          test "$(cabal --numeric-version)" = 3.18.1.0
+          df -h "$RUNNER_TEMP" .
+          cache="$RUNNER_TEMP/phil-cabal"
+          tmp="$RUNNER_TEMP/phil-tmp"
+          mkdir -p "$cache/packages" "$cache/store" "$cache/logs" "$tmp"
+          cp -a --no-preserve=ownership "$tool/hackage/." "$cache/packages/"
+          chmod -R u+rwX "$cache/packages"
+          cat > "$cache/config" <<EOF
+          repository hackage.haskell.org
+            url: https://hackage.haskell.org/
+            secure: True
+          remote-repo-cache: $cache/packages
+          store-dir: $cache/store
+          logs-dir: $cache/logs
+          EOF
+          # The production CI project currently selects a differently named
+          # online mirror on Linux. Use the already populated secure cache
+          # in this disposable checkout instead. Preserve the package set
+          # and the actual lint project options.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("cabal.project")
+          s = p.read_text()
+          workaround = (
+              "repository phil-ci-hackage-direct\n"
+              "  url: https://hackage.haskell.org/\n"
+              "  secure: False\n\n"
+              "active-repositories: hackage.haskell.org\n\n"
+              "if os(linux) && impl(ghc == 9.6.7)\n"
+              "  active-repositories: phil-ci-hackage-direct"
+          )
+          if "phil-ci-hackage-direct" in s:
+              assert s.count(workaround) == 1, "Phil changed the CI repository workaround; adjust offline configuration"
+              s = s.replace(workaround, "active-repositories: hackage.haskell.org")
+          elif "active-repositories:" not in s:
+              s += "\nactive-repositories: hackage.haskell.org\n"
+          p.write_text(s.rstrip() + "\nwith-compiler: /opt/phil-toolchain/ghc/bin/ghc\n")
+          p = Path("cabal.project.ci")
+          p.write_text(p.read_text().rstrip()
+                       + "\nactive-repositories: hackage.haskell.org\n"
+                       + "with-compiler: /opt/phil-toolchain/ghc/bin/ghc\n")
+          PY
+          cp "$tool/phil.project.freeze" cabal.project.freeze
+          cp "$tool/phil.project.freeze" cabal.project.ci.freeze
+          {
+            printf 'CABAL_DIR=%s\n' "$cache"
+            printf 'CABAL_CONFIG=%s\n' "$cache/config"
+            printf 'TMPDIR=%s\n' "$tmp"
+            printf 'GHC_ENVIRONMENT=-\n'
+          } >> "$GITHUB_ENV"
+          printf '%s\n' "$tool/ghc/bin" "$tool/bin" >> "$GITHUB_PATH"
+          echo "Using preinstalled GHC and offline Hackage cache."
+          ghc --version
+          cabal --version
+
+      - name: Build certification adapters
+        run: |
+          cabal --config-file="$CABAL_CONFIG" build phil-certify-core-scalar phil-certify-recognized-record --no-offline -j8
+
+      - name: Produce and verify PHIL-CORE-SCALAR-001 certificate
+        run: |
+          mkdir -p proof-certificates
+          CERTIFIER="$(cabal list-bin phil-certify-core-scalar)"
+          "$CERTIFIER" --trusted-checked-inputs \
+            rocq-checked/core-scalar/Scalar.v \
+            rocq-checked/core-scalar/Scalar.vo \
+            proof-certificates/PHIL-CORE-SCALAR-001.rocq.cert
+          cat proof-certificates/PHIL-CORE-SCALAR-001.rocq.cert
+          sha256sum proof-certificates/PHIL-CORE-SCALAR-001.rocq.cert
+
+      - name: Produce and verify field projection certificates
+        run: |
+          mkdir -p proof-certificates
+          CERTIFIER="$(cabal list-bin phil-certify-core-scalar)"
+          "$CERTIFIER" --trusted-checked-inputs \
+            systems-field-projection \
+            rocq-checked/systems-field-projection/FieldProjection.v \
+            rocq-checked/systems-field-projection/FieldProjection.vo \
+            proof-certificates/PHIL-SYS-FIELD-PROJ-001.rocq.cert
+          "$CERTIFIER" --trusted-checked-inputs \
+            llvm-field-projection \
+            rocq-checked/llvm-field-projection/FieldProjection.v \
+            rocq-checked/llvm-field-projection/FieldProjection.vo \
+            proof-certificates/PHIL-LLVM-FIELD-PROJ-001.rocq.cert
+          cat proof-certificates/PHIL-SYS-FIELD-PROJ-001.rocq.cert
+          sha256sum proof-certificates/PHIL-SYS-FIELD-PROJ-001.rocq.cert
+          cat proof-certificates/PHIL-LLVM-FIELD-PROJ-001.rocq.cert
+          sha256sum proof-certificates/PHIL-LLVM-FIELD-PROJ-001.rocq.cert
+
+      - name: Produce recognized-record proof and final certificates
+        run: |
+          mkdir -p recognized-record-certificates
+          CERTIFIER="$(cabal list-bin phil-certify-recognized-record)"
+          "$CERTIFIER" \
+            rocq-checked/systems-recognized-record/RecognizedRecord.v \
+            rocq-checked/systems-recognized-record/RecognizedRecord.vo \
+            rocq-checked/llvm-recognized-record-abi/RecognizedRecordABI.v \
+            rocq-checked/llvm-recognized-record-abi/RecognizedRecordABI.vo \
+            rocq-checked/llvm-runtime-symbol-identity/RuntimeSymbolIdentity.v \
+            rocq-checked/llvm-runtime-symbol-identity/RuntimeSymbolIdentity.vo \
+            recognized-record-certificates/PHIL-SYS-RECORD-001.rocq.cert \
+            recognized-record-certificates/PHIL-LLVM-REC-ABI-001.rocq.cert \
+            recognized-record-certificates/PHIL-LLVM-RUNTIME-SYM-001.rocq.cert \
+            recognized-record-certificates/PHIL-LLVM-CERT-002.cert
+          cat recognized-record-certificates/PHIL-SYS-RECORD-001.rocq.cert
+          sha256sum recognized-record-certificates/PHIL-SYS-RECORD-001.rocq.cert
+          cat recognized-record-certificates/PHIL-LLVM-REC-ABI-001.rocq.cert
+          sha256sum recognized-record-certificates/PHIL-LLVM-REC-ABI-001.rocq.cert
+          cat recognized-record-certificates/PHIL-LLVM-RUNTIME-SYM-001.rocq.cert
+          sha256sum recognized-record-certificates/PHIL-LLVM-RUNTIME-SYM-001.rocq.cert
+          cat recognized-record-certificates/PHIL-LLVM-CERT-002.cert
+          sha256sum recognized-record-certificates/PHIL-LLVM-CERT-002.cert
