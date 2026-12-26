@@ -1720,3 +1720,232 @@ Print Assumptions p8_h9_normalize_record_succeeds_iff.
 Print Assumptions p8_h9_normalize_distinct_non_ascii_keys_with_equal_values.
 
 End P8H9NormalizationDuplicateCriterion.
+
+Section P8H9NormalizationPermutation.
+
+(* A strict ordering fixes the sequence of a successful permutation. *)
+Local Lemma p8_h9_sorted_permutation_unique :
+  forall A (lt : A -> A -> Prop),
+    (forall x y, lt x y -> lt y x -> False) ->
+    forall xs ys, StronglySorted lt xs -> StronglySorted lt ys ->
+      Permutation xs ys -> xs = ys.
+Proof.
+  intros A lt Asym xs ys X. revert ys.
+  induction X as [|x tail X IH LaterX]; intros [|y rest] Y Perm.
+  - reflexivity.
+  - apply Permutation_nil in Perm. discriminate.
+  - apply Permutation_sym, Permutation_nil in Perm. discriminate.
+  - inversion Y as [|? ? SortedRest LaterY]; subst.
+    assert (x = y) as Same.
+    { destruct (Permutation_in x Perm (or_introl eq_refl)) as [Same|Xin].
+      - symmetry. exact Same.
+      - destruct (Permutation_in y (Permutation_sym Perm) (or_introl eq_refl))
+          as [Same|Yin]; [exact Same|].
+        exfalso. apply (Asym x y).
+        + apply Forall_forall with (x := y) in LaterX; assumption.
+        + apply Forall_forall with (x := x) in LaterY; assumption. }
+    subst y. f_equal. apply IH; [exact SortedRest|].
+    now apply Permutation_cons_inv in Perm.
+Qed.
+
+Local Lemma p8_h9_sort_strict_permutation_agrees :
+  forall (A K : Type) (compare : A -> A -> comparison) (key : A -> K),
+    (forall x y, compare x y = Eq <-> key x = key y) ->
+    (forall x y, compare x y = Gt -> compare y x = Lt) ->
+    (forall x y z, compare x y = Lt -> compare y z = Lt -> compare x z = Lt) ->
+    (forall x y, compare x y = Lt -> compare y x = Lt -> False) ->
+    forall xs ys, Permutation xs ys ->
+      p8_h9_sort_strict compare xs = p8_h9_sort_strict compare ys.
+Proof.
+  intros A K compare key EqKey Reverse Trans Asym xs ys Perm.
+  pose proof (p8_h9_sort_strict_succeeds_iff_distinct_keys
+    A K compare key EqKey Reverse Trans) as Domain.
+  assert ((exists a, p8_h9_sort_strict compare xs = Some a) <->
+          (exists b, p8_h9_sort_strict compare ys = Some b)) as Success.
+  { rewrite !Domain. split; intro Distinct; eapply Permutation_NoDup;
+      [apply Permutation_map; exact Perm | exact Distinct |
+       apply Permutation_map, Permutation_sym; exact Perm | exact Distinct]. }
+  destruct (p8_h9_sort_strict compare xs) as [a|] eqn:SortX;
+    destruct (p8_h9_sort_strict compare ys) as [b|] eqn:SortY; try reflexivity.
+  - f_equal. eapply p8_h9_sorted_permutation_unique; [exact Asym| | |].
+    + eapply p8_h9_sort_strict_sorted; eassumption.
+    + eapply p8_h9_sort_strict_sorted; eassumption.
+    + apply p8_h9_sort_strict_permutation in SortX, SortY.
+      exact (Permutation_trans (Permutation_sym SortX) (Permutation_trans Perm SortY)).
+  - destruct (proj1 Success (ex_intro _ a eq_refl)) as [b H]. discriminate.
+  - destruct (proj2 Success (ex_intro _ b eq_refl)) as [a H]. discriminate.
+Qed.
+
+Theorem p8_h9_normalize_members_order_permutation_agrees :
+  forall xs ys,
+    Permutation (p8_h9_normalizer_members xs) (p8_h9_normalizer_members ys) ->
+    p8_h9_normalize_members_order xs = p8_h9_normalize_members_order ys.
+Proof.
+  intros xs ys Perm. unfold p8_h9_normalize_members_order. f_equal.
+  eapply (p8_h9_sort_strict_permutation_agrees _ _ _ (fun x => x)).
+  - intros x y. split.
+    + apply p8_h9_compare_form_eq_reflect.
+    + intros ->. apply p8_h9_compare_form_reflexive.
+  - intros x y Gt. now rewrite (p8_h9_compare_form_reversal y x), Gt.
+  - apply p8_h9_compare_form_lt_transitive.
+  - intros x y Lt Rlt. rewrite (p8_h9_compare_form_reversal x y), Rlt in Lt.
+    discriminate.
+  - exact Perm.
+Qed.
+
+Theorem p8_h9_normalize_fields_order_permutation_agrees :
+  forall xs ys,
+    Permutation (p8_h9_normalizer_fields xs) (p8_h9_normalizer_fields ys) ->
+    p8_h9_normalize_fields_order xs = p8_h9_normalize_fields_order ys.
+Proof.
+  intros xs ys Perm. unfold p8_h9_normalize_fields_order. f_equal.
+  eapply (p8_h9_sort_strict_permutation_agrees _ _ _ fst).
+  - intros x y. apply p8_h9_compare_bytes_eq_iff.
+  - intros x y Gt. unfold p8_h9_compare_entry_keys in *.
+    now rewrite (p8_h9_compare_bytes_reversal (fst y) (fst x)), Gt.
+  - intros x y z. apply p8_h9_compare_bytes_lt_transitive.
+  - intros x y Lt Rlt. unfold p8_h9_compare_entry_keys in *.
+    rewrite (p8_h9_compare_bytes_reversal (fst x) (fst y)), Rlt in Lt.
+    discriminate.
+  - exact Perm.
+Qed.
+
+Print Assumptions p8_h9_sorted_permutation_unique.
+Print Assumptions p8_h9_sort_strict_permutation_agrees.
+Print Assumptions p8_h9_normalize_members_order_permutation_agrees.
+Print Assumptions p8_h9_normalize_fields_order_permutation_agrees.
+
+
+(* Lift a partial transformation through a permutation without dropping a
+   failed input. The output permutation retains each transformed occurrence. *)
+Local Fixpoint p8_h9_collect {A B : Type} (f : A -> option B) (xs : list A) :
+    option (list B) :=
+  match xs with
+  | [] => Some []
+  | x :: tail =>
+      match f x with
+      | None => None
+      | Some y => option_map (cons y) (p8_h9_collect f tail)
+      end
+  end.
+
+Local Lemma p8_h9_collect_permutation :
+  forall A B (f : A -> option B) xs ys, Permutation xs ys ->
+    forall values, p8_h9_collect f xs = Some values ->
+      exists other, p8_h9_collect f ys = Some other /\ Permutation values other.
+Proof.
+  intros A B f xs ys Perm.
+  induction Perm as [|x l r Perm IH|x y tail|l m r LM IHLM MR IHMR];
+    intros values Collect.
+  - exists values. split; [exact Collect|reflexivity].
+  - cbn in *. destruct (f x) as [value|]; try discriminate.
+    destruct (p8_h9_collect f l) as [rest|]; try discriminate.
+    inversion Collect; subst values.
+    destruct (IH rest eq_refl) as [other [Result PermResult]].
+    rewrite Result. exists (value :: other). split; [reflexivity|].
+    now apply perm_skip.
+  - cbn in *. destruct (f x) as [a|], (f y) as [b|]; try discriminate.
+    destruct (p8_h9_collect f tail) as [rest|]; try discriminate.
+    inversion Collect; subst values.
+    exists (a :: b :: rest). split; [reflexivity|apply perm_swap].
+  - destruct (IHLM values Collect) as [middle [M PermM]].
+    destruct (IHMR middle M) as [other [R PermR]].
+    exists other. split; [exact R|]. now transitivity middle.
+Qed.
+
+Local Definition p8_h9_normalize_entry (entry : list nat * P8D2Form) :
+    option (list nat * P8D2Form) :=
+  if p8_d2_text_valid (fst entry)
+  then option_map (pair (fst entry)) (p8_h9_normalize_form (snd entry))
+  else None.
+
+Local Lemma p8_h9_collect_normalized_children : forall xs,
+  p8_h9_collect p8_h9_normalize_form (p8_h9_normalizer_members xs) =
+    option_map p8_h9_normalizer_members (p8_h9_normalize_children xs).
+Proof.
+  induction xs as [|x tail IH]; cbn; [reflexivity|].
+  rewrite IH. destruct (p8_h9_normalize_form x),
+    (p8_h9_normalize_children tail); reflexivity.
+Qed.
+
+Local Lemma p8_h9_collect_normalized_entries : forall xs,
+  p8_h9_collect p8_h9_normalize_entry (p8_h9_normalizer_fields xs) =
+    option_map p8_h9_normalizer_fields (p8_h9_normalize_values xs).
+Proof.
+  induction xs as [|key value tail IH]; cbn; [reflexivity|].
+  rewrite IH. unfold p8_h9_normalize_entry. cbn.
+  destruct (p8_d2_text_valid key), (p8_h9_normalize_form value),
+    (p8_h9_normalize_values tail); reflexivity.
+Qed.
+
+Theorem p8_h9_normalize_unordered_permutation_agrees :
+  forall xs ys,
+    Permutation (p8_h9_normalizer_members xs) (p8_h9_normalizer_members ys) ->
+    p8_h9_normalize_form (P8D2Unordered xs) =
+    p8_h9_normalize_form (P8D2Unordered ys).
+Proof.
+  intros xs ys Perm. cbn [p8_h9_normalize_form].
+  pose proof (p8_h9_collect_permutation _ _ p8_h9_normalize_form _ _ Perm)
+    as Forward.
+  pose proof (p8_h9_collect_permutation _ _ p8_h9_normalize_form _ _
+    (Permutation_sym Perm)) as Backward.
+  rewrite !p8_h9_collect_normalized_children in Forward, Backward.
+  destruct (p8_h9_normalize_children xs) as [children|],
+    (p8_h9_normalize_children ys) as [other|]; cbn in Forward, Backward.
+  - destruct (Forward _ eq_refl) as [values [Same PermValues]].
+    inversion Same; subst values.
+    now rewrite (p8_h9_normalize_members_order_permutation_agrees _ _ PermValues).
+  - destruct (Forward _ eq_refl) as [values [Same _]]. discriminate.
+  - destruct (Backward _ eq_refl) as [values [Same _]]. discriminate.
+  - reflexivity.
+Qed.
+
+Theorem p8_h9_normalize_record_permutation_agrees :
+  forall xs ys,
+    Permutation (p8_h9_normalizer_fields xs) (p8_h9_normalizer_fields ys) ->
+    p8_h9_normalize_form (P8D2Record xs) = p8_h9_normalize_form (P8D2Record ys).
+Proof.
+  intros xs ys Perm. cbn [p8_h9_normalize_form].
+  pose proof (p8_h9_collect_permutation _ _ p8_h9_normalize_entry _ _ Perm)
+    as Forward.
+  pose proof (p8_h9_collect_permutation _ _ p8_h9_normalize_entry _ _
+    (Permutation_sym Perm)) as Backward.
+  rewrite !p8_h9_collect_normalized_entries in Forward, Backward.
+  destruct (p8_h9_normalize_values xs) as [entries|],
+    (p8_h9_normalize_values ys) as [other|]; cbn in Forward, Backward.
+  - destruct (Forward _ eq_refl) as [values [Same PermValues]].
+    inversion Same; subst values.
+    now rewrite (p8_h9_normalize_fields_order_permutation_agrees _ _ PermValues).
+  - destruct (Forward _ eq_refl) as [values [Same _]]. discriminate.
+  - destruct (Backward _ eq_refl) as [values [Same _]]. discriminate.
+  - reflexivity.
+Qed.
+
+Example p8_h9_normalize_record_permutation_retains_value_attachment :
+  let a := P8D2Ordered (P8D2Cons (P8D2Atom [195; 169]) P8D2Nil) in
+  let b := P8D2Atom [195; 169; 0] in
+  let forward := P8D2Record (P8D2FieldCons [195; 169] a
+    (P8D2FieldCons [195; 169; 0] b P8D2FieldNil)) in
+  let reverse := P8D2Record (P8D2FieldCons [195; 169; 0] b
+    (P8D2FieldCons [195; 169] a P8D2FieldNil)) in
+  p8_h9_normalize_form reverse = Some forward.
+Proof. vm_compute. reflexivity. Qed.
+
+Example p8_h9_normalize_permuted_children_still_reject_duplicate :
+  let a := P8D2Atom [195; 169] in
+  let b := P8D2Atom [195; 169; 0] in
+  let left := P8D2Unordered (P8D2Cons a (P8D2Cons b P8D2Nil)) in
+  let right := P8D2Unordered (P8D2Cons b (P8D2Cons a P8D2Nil)) in
+  p8_h9_normalize_form (P8D2Unordered (P8D2Cons right
+    (P8D2Cons left P8D2Nil))) = None.
+Proof. vm_compute. reflexivity. Qed.
+
+Print Assumptions p8_h9_collect_permutation.
+Print Assumptions p8_h9_collect_normalized_children.
+Print Assumptions p8_h9_collect_normalized_entries.
+Print Assumptions p8_h9_normalize_unordered_permutation_agrees.
+Print Assumptions p8_h9_normalize_record_permutation_agrees.
+Print Assumptions p8_h9_normalize_record_permutation_retains_value_attachment.
+Print Assumptions p8_h9_normalize_permuted_children_still_reject_duplicate.
+
+End P8H9NormalizationPermutation.
