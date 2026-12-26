@@ -95,6 +95,7 @@ main = do
     , test "closed U32 evaluates the right operand even when a left zero determines the result" closedZeroLeftRange
     , test "closed U32 factorization checks the sum even when its factor is zero" closedAdditiveFactorizationBoundary
     , test "closed U32 checked multiplication association preserves the reached product boundary" closedMultiplicationAssociationBoundary
+    , test "closed U32 mixed additive regrouping distinguishes both intermediate range boundaries" closedMixedAdditiveRegrouping
     , test "closed U32 multiplication admits the exact last quotient and refuses the next before repair" closedProductQuotientBoundary
     , test "closed U32 rejects equal-result arithmetic operator substitution in all evidence layers" closedEqualResultOperatorReplay
     , test "closed U32 admits exact additive complements and refuses one-step repaired range failures" closedAdditiveThresholds
@@ -3063,6 +3064,93 @@ closedMultiplicationAssociationBoundary = all check supportedCompilerTargets
     accepts target (source,expectedSSA) =
       case (compileRunnableForTarget target file source,compileN1BForTarget target file source) of
         (Right one,Right checked) -> arithResult 0 one
+          && verifyRunnableSourceProjection file source (runnableSystemsArtifact one) == Right ()
+          && drop 2 (Text.lines (n1bLLVMText checked)) == expectedSSA
+          && verifyN1BRaw target file source (n1bRaw checked) == Right checked
+        _ -> False
+    check target =
+      case (compileRunnableForTarget target file first,compileN1BForTarget target file first,
+            compileRunnableForTarget target file second,compileN1BForTarget target file second) of
+        (Right one,Right oneSSA,Right two,Right twoSSA) ->
+          let original = runnableSystemsArtifact one
+              alternate = runnableSystemsArtifact two
+              rejects (source,expected) =
+                compileRunnableForTarget target file source == Left expected
+                  && verifyRunnableSourceProjection file source original == Left expected
+                  && compileN1BForTarget target file source == Left expected
+                  && verifyN1BRaw target file source (n1bRaw oneSSA) == Left expected
+          in all (accepts target) good && all rejects negative
+            && systemsArtifactProgram original == systemsArtifactProgram alternate
+            && verifyRunnableSourceProjection file first alternate ==
+                 Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+            && case (n1bRaw oneSSA,n1bRaw twoSSA) of
+              (N1BRaw tag graph _ _ [src,_,_,_],
+               N1BRaw otherTag otherGraph otherLLVM otherText [otherSrc,g,m,t]) ->
+                tag == otherTag && src /= otherSrc && graph /= otherGraph
+                  && verifyN1BRaw target file first
+                       (N1BRaw tag otherGraph otherLLVM otherText [src,g,m,t]) ==
+                       Left (RunnableClosedUIntError
+                         (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+              _ -> False
+        _ -> False
+
+
+-- Regrouping a+b-c to a+(b-c) can avoid an overflow or introduce an
+-- underflow. Both complete mathematical results fit. When b and c are
+-- distinct equal-valued bindings, swapping their reads must also remain
+-- visible in the checked SSA and source projection.
+closedMixedAdditiveRegrouping :: Bool
+closedMixedAdditiveRegrouping = all check supportedCompilerTargets
+  where
+    file = "closed-mixed-additive-regrouping.phil"
+    fixture a b c expression = arithSource
+      ("let a=" <> a <> "; let b=" <> b <> "; let c=" <> c
+        <> "; return " <> expression <> ";")
+    high = "4294967295"
+    below = "4294967294"
+    one = "0000000001"
+    zero = "0000000000"
+    same a = fixture a one one
+    unequal = fixture high zero one
+    first = same high "a+(b-c)"
+    second = same high "a+(c-b)"
+    aReg = "%n1b0"
+    bReg = "%n1b1"
+    cReg = "%n1b2"
+    innerReg = "%n1b3"
+    ssa a b instructions =
+      [ "define i32 @main() {", "entry:"
+      , "  %n1b0 = add i32 0, " <> a
+      , "  %n1b1 = add i32 0, " <> b
+      , "  %n1b2 = add i32 0, 1"
+      ] ++ instructions ++ ["  ret i32 %n1b4", "}"]
+    left l r =
+      [ "  %n1b3 = add i32 " <> aReg <> ", " <> l
+      , "  %n1b4 = sub i32 " <> innerReg <> ", " <> r ]
+    right l r =
+      [ "  %n1b3 = sub i32 " <> l <> ", " <> r
+      , "  %n1b4 = add i32 " <> aReg <> ", " <> innerReg ]
+    good =
+      [ (first,4294967295,ssa high "1" (right bReg cReg))
+      , (second,4294967295,ssa high "1" (right cReg bReg))
+      , (same below "a+b-c",4294967294,ssa below "1" (left bReg cReg))
+      , (same below "a+(b-c)",4294967294,ssa below "1" (right bReg cReg))
+      , (same below "(a+c)-b",4294967294,ssa below "1" (left cReg bReg))
+      , (unequal "a+b-c",4294967294,ssa high "0" (left bReg cReg)) ]
+    extent i j start end = UIntExtent i j start end start end
+    refusal site whole operator op lhs rhs result = RunnableClosedUIntError
+      (ClosedUIntOperation site whole operator op lhs rhs result
+        (ClosedUIntResultOutOfRange 32 result))
+    negative =
+      [ (same high "a+b-c",refusal "s3:rL" (extent 21 24 91 94)
+          (extent 22 23 92 93) ClosedUIntAdd 4294967295 1 4294967296)
+      , (same high "(a+c)-b",refusal "s3:rLG" (extent 22 25 92 95)
+          (extent 23 24 93 94) ClosedUIntAdd 4294967295 1 4294967296)
+      , (unequal "a+(b-c)",refusal "s3:rRG" (extent 24 27 94 97)
+          (extent 25 26 95 96) ClosedUIntSubtract 0 1 (-1)) ]
+    accepts target (source,value,expectedSSA) =
+      case (compileRunnableForTarget target file source,compileN1BForTarget target file source) of
+        (Right one,Right checked) -> arithResult value one
           && verifyRunnableSourceProjection file source (runnableSystemsArtifact one) == Right ()
           && drop 2 (Text.lines (n1bLLVMText checked)) == expectedSSA
           && verifyN1BRaw target file source (n1bRaw checked) == Right checked
