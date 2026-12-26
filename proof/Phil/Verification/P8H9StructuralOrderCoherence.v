@@ -3095,3 +3095,248 @@ Print Assumptions p8_h9_recover_members_on_texts.
 Print Assumptions p8_h9_recover_fields_on_texts.
 Print Assumptions p8_h9_rearranged_injective_text_map.
 Print Assumptions p8_h9_injective_text_map_reflects_nested_record_rearrangement.
+
+Section P8H9ValidatedTextEmbedding.
+
+Context (embed : list nat -> list nat).
+Hypothesis EmbedValidity : forall bytes,
+  p8_d2_text_valid (embed bytes) = p8_d2_text_valid bytes.
+Hypothesis EmbedValidOrder : forall x y,
+  p8_d2_text_valid x = true -> p8_d2_text_valid y = true ->
+  p8_d2_compare_bytes (embed x) (embed y) = p8_d2_compare_bytes x y.
+
+(* Refused text never participates in sorting. An embedding therefore
+   only needs to preserve order on text accepted by D1. *)
+Fixpoint p8_h9_compare_valid_mapped_text (x : P8D2Form) {struct x} :
+  forall y, p8_d2_valid_form x = true -> p8_d2_valid_form y = true ->
+  p8_d2_compare_form (p8_h9_map_text embed x) (p8_h9_map_text embed y) =
+  p8_d2_compare_form x y
+with p8_h9_compare_valid_mapped_members (xs : P8D2Forms) {struct xs} :
+  forall ys, p8_d2_valid_forms xs = true -> p8_d2_valid_forms ys = true ->
+  p8_d2_compare_forms (p8_h9_map_member_text embed xs)
+    (p8_h9_map_member_text embed ys) = p8_d2_compare_forms xs ys
+with p8_h9_compare_valid_mapped_fields (xs : P8D2Fields) {struct xs} :
+  forall ys, p8_d2_valid_fields xs = true -> p8_d2_valid_fields ys = true ->
+  p8_d2_compare_fields (p8_h9_map_field_text embed xs)
+    (p8_h9_map_field_text embed ys) = p8_d2_compare_fields xs ys.
+Proof.
+  - destruct x, y; intros VX VY; cbn in *; try reflexivity.
+    + now apply EmbedValidOrder.
+    + now apply p8_h9_compare_valid_mapped_members.
+    + apply andb_true_iff in VX as [_ VX].
+      apply andb_true_iff in VY as [_ VY].
+      now apply p8_h9_compare_valid_mapped_members.
+    + apply andb_true_iff in VX as [_ VX].
+      apply andb_true_iff in VY as [_ VY].
+      now apply p8_h9_compare_valid_mapped_fields.
+  - destruct xs as [|x tail], ys as [|y rest]; intros VX VY;
+      cbn in *; try reflexivity.
+    apply andb_true_iff in VX as [VX VTail].
+    apply andb_true_iff in VY as [VY VRest].
+    now rewrite (p8_h9_compare_valid_mapped_text x y VX VY),
+      (p8_h9_compare_valid_mapped_members tail rest VTail VRest).
+  - destruct xs as [|key x tail], ys as [|key' y rest]; intros VX VY;
+      cbn in *; try reflexivity.
+    apply andb_true_iff in VX as [VX VTail].
+    apply andb_true_iff in VY as [VY VRest].
+    apply andb_true_iff in VX as [VK VX].
+    apply andb_true_iff in VY as [VK' VY].
+    now rewrite (EmbedValidOrder key key' VK VK'),
+      (p8_h9_compare_valid_mapped_text x y VX VY),
+      (p8_h9_compare_valid_mapped_fields tail rest VTail VRest).
+Qed.
+
+Local Lemma p8_h9_insert_strict_map_on :
+  forall (A B : Type) (valid : A -> Prop) (f : A -> B) compareA compareB,
+  (forall x y, valid x -> valid y -> compareB (f x) (f y) = compareA x y) ->
+  forall x xs, valid x -> Forall valid xs ->
+  p8_h9_insert_strict compareB (f x) (map f xs) =
+  option_map (map f) (p8_h9_insert_strict compareA x xs).
+Proof.
+  intros A B valid f compareA compareB Compare x xs VX All.
+  induction All as [|y tail VY VTail IH]; [reflexivity|].
+  cbn [map p8_h9_insert_strict]. rewrite (Compare x y VX VY).
+  destruct (compareA x y); try reflexivity.
+  rewrite IH. destruct (p8_h9_insert_strict compareA x tail); reflexivity.
+Qed.
+
+Local Lemma p8_h9_sort_strict_map_on :
+  forall (A B : Type) (valid : A -> Prop) (f : A -> B) compareA compareB,
+  (forall x y, valid x -> valid y -> compareB (f x) (f y) = compareA x y) ->
+  forall xs, Forall valid xs ->
+  p8_h9_sort_strict compareB (map f xs) =
+  option_map (map f) (p8_h9_sort_strict compareA xs).
+Proof.
+  intros A B valid f compareA compareB Compare xs All.
+  induction All as [|x tail VX VTail IH]; [reflexivity|].
+  cbn [map p8_h9_sort_strict]. rewrite IH.
+  destruct (p8_h9_sort_strict compareA tail) as [sorted|] eqn:Sorted;
+    [|reflexivity].
+  apply (p8_h9_insert_strict_map_on A B valid); try assumption.
+  eapply Permutation_Forall; [|exact VTail].
+  now apply p8_h9_sort_strict_permutation in Sorted.
+Qed.
+
+Local Lemma p8_h9_sort_valid_mapped_members : forall xs,
+  p8_d2_valid_forms xs = true ->
+  p8_h9_normalize_members_order (p8_h9_map_member_text embed xs) =
+  option_map (p8_h9_map_member_text embed) (p8_h9_normalize_members_order xs).
+Proof.
+  intros xs Valid.
+  unfold p8_h9_normalize_members_order.
+  rewrite p8_h9_normalizer_members_map.
+  rewrite (p8_h9_sort_strict_map_on _ _
+    (fun x => p8_d2_valid_form x = true) (p8_h9_map_text embed)
+    p8_d2_compare_form p8_d2_compare_form p8_h9_compare_valid_mapped_text).
+  - destruct (p8_h9_sort_strict p8_d2_compare_form
+        (p8_h9_normalizer_members xs));
+      cbn; [now rewrite p8_h9_pack_members_map|reflexivity].
+  - now rewrite <- p8_h9_pack_members_valid, p8_h9_pack_members_inverse.
+Qed.
+
+Local Lemma p8_h9_sort_valid_mapped_fields : forall xs,
+  p8_d2_valid_fields xs = true ->
+  p8_h9_normalize_fields_order (p8_h9_map_field_text embed xs) =
+  option_map (p8_h9_map_field_text embed) (p8_h9_normalize_fields_order xs).
+Proof.
+  intros xs Valid.
+  unfold p8_h9_normalize_fields_order.
+  rewrite p8_h9_normalizer_fields_map.
+  rewrite (p8_h9_sort_strict_map_on _ _ p8_h9_valid_entry
+    (p8_h9_map_entry_text embed) p8_h9_compare_entry_keys
+    p8_h9_compare_entry_keys).
+  - destruct (p8_h9_sort_strict p8_h9_compare_entry_keys
+        (p8_h9_normalizer_fields xs));
+      cbn; [now rewrite p8_h9_pack_fields_map|reflexivity].
+  - intros x y [VX _] [VY _]. now apply EmbedValidOrder.
+  - now rewrite <- p8_h9_pack_fields_valid, p8_h9_pack_fields_inverse.
+Qed.
+
+Fixpoint p8_h9_normalize_valid_mapped_text (f : P8D2Form) {struct f} :
+  p8_h9_normalize_form (p8_h9_map_text embed f) =
+  option_map (p8_h9_map_text embed) (p8_h9_normalize_form f)
+with p8_h9_normalize_valid_mapped_children (xs : P8D2Forms) {struct xs} :
+  p8_h9_normalize_children (p8_h9_map_member_text embed xs) =
+  option_map (p8_h9_map_member_text embed) (p8_h9_normalize_children xs)
+with p8_h9_normalize_valid_mapped_values (xs : P8D2Fields) {struct xs} :
+  p8_h9_normalize_values (p8_h9_map_field_text embed xs) =
+  option_map (p8_h9_map_field_text embed) (p8_h9_normalize_values xs).
+Proof.
+  - destruct f as [bytes|xs|xs|xs]; cbn.
+    + rewrite EmbedValidity. destruct (p8_d2_text_valid bytes); reflexivity.
+    + rewrite (p8_h9_normalize_valid_mapped_children xs).
+      destruct (p8_h9_normalize_children xs); reflexivity.
+    + rewrite (p8_h9_normalize_valid_mapped_children xs).
+      destruct (p8_h9_normalize_children xs) as [children|] eqn:Children;
+        [|reflexivity].
+      cbn. rewrite p8_h9_sort_valid_mapped_members
+        by now apply p8_h9_normalize_children_sound in Children.
+      destruct (p8_h9_normalize_members_order children); reflexivity.
+    + rewrite (p8_h9_normalize_valid_mapped_values xs).
+      destruct (p8_h9_normalize_values xs) as [entries|] eqn:Entries;
+        [|reflexivity].
+      cbn. rewrite p8_h9_sort_valid_mapped_fields
+        by now apply p8_h9_normalize_values_sound in Entries.
+      destruct (p8_h9_normalize_fields_order entries); reflexivity.
+  - destruct xs as [|x tail]; cbn; [reflexivity|].
+    rewrite (p8_h9_normalize_valid_mapped_text x),
+      (p8_h9_normalize_valid_mapped_children tail).
+    destruct (p8_h9_normalize_form x), (p8_h9_normalize_children tail); reflexivity.
+  - destruct xs as [|key value tail]; cbn; [reflexivity|].
+    rewrite EmbedValidity, (p8_h9_normalize_valid_mapped_text value),
+      (p8_h9_normalize_valid_mapped_values tail).
+    destruct (p8_d2_text_valid key), (p8_h9_normalize_form value),
+      (p8_h9_normalize_values tail); reflexivity.
+Qed.
+
+Theorem p8_h9_compare_normalized_valid_mapped_text : forall left right,
+  p8_h9_compare_normalized (p8_h9_map_text embed left)
+    (p8_h9_map_text embed right) = p8_h9_compare_normalized left right.
+Proof.
+  intros left right. unfold p8_h9_compare_normalized.
+  rewrite !p8_h9_normalize_valid_mapped_text.
+  destruct (p8_h9_normalize_form left) as [x|] eqn:Left,
+           (p8_h9_normalize_form right) as [y|] eqn:Right;
+    cbn; try reflexivity.
+  rewrite p8_h9_compare_valid_mapped_text; try reflexivity.
+  - now apply p8_h9_normalize_form_sound in Left.
+  - now apply p8_h9_normalize_form_sound in Right.
+Qed.
+
+End P8H9ValidatedTextEmbedding.
+
+(* This map deliberately identifies distinct malformed streams. *)
+Local Definition p8_h9_prefix_valid_text (bytes : list nat) : list nat :=
+  if p8_d2_text_valid bytes then 0 :: bytes else [255].
+
+Local Lemma p8_h9_prefix_valid_text_validity : forall bytes,
+  p8_d2_text_valid (p8_h9_prefix_valid_text bytes) = p8_d2_text_valid bytes.
+Proof.
+  intro bytes. unfold p8_h9_prefix_valid_text.
+  destruct (p8_d2_text_valid bytes) eqn:Valid.
+  - now rewrite p8_h9_text_nul_prefix_valid.
+  - reflexivity.
+Qed.
+
+Local Lemma p8_h9_prefix_valid_text_order : forall x y,
+  p8_d2_text_valid x = true -> p8_d2_text_valid y = true ->
+  p8_d2_compare_bytes (p8_h9_prefix_valid_text x) (p8_h9_prefix_valid_text y) =
+  p8_d2_compare_bytes x y.
+Proof.
+  intros x y VX VY. unfold p8_h9_prefix_valid_text.
+  rewrite VX, VY. exact (p8_h9_compare_bytes_common_prefix [0] x y).
+Qed.
+
+Example p8_h9_valid_text_embedding_collapses_malformed_streams :
+  p8_d2_compare_bytes [254] [255] = Lt /\
+  p8_d2_compare_bytes (p8_h9_prefix_valid_text [254])
+    (p8_h9_prefix_valid_text [255]) = Eq.
+Proof. split; reflexivity. Qed.
+
+Example p8_h9_valid_text_embedding_compares_nested_unsorted_records :
+  let key := [195; 169] in
+  let extended := [195; 169; 0] in
+  let value := fun bytes => P8D2Unordered
+    (P8D2Cons (P8D2Ordered (P8D2Cons (P8D2Atom bytes) P8D2Nil))
+      (P8D2Cons (P8D2Atom key) P8D2Nil)) in
+  let record := fun bytes => P8D2Record
+    (P8D2FieldCons extended (P8D2Atom key)
+      (P8D2FieldCons key (value bytes) P8D2FieldNil)) in
+  p8_h9_compare_normalized
+    (p8_h9_map_text p8_h9_prefix_valid_text (record key))
+    (p8_h9_map_text p8_h9_prefix_valid_text (record extended)) = Some Lt.
+Proof.
+  cbn beta zeta. rewrite p8_h9_compare_normalized_valid_mapped_text.
+  - reflexivity.
+  - apply p8_h9_prefix_valid_text_validity.
+  - apply p8_h9_prefix_valid_text_order.
+Qed.
+
+Example p8_h9_valid_text_embedding_still_refuses_nested_malformed_key :
+  let bad := P8D2Ordered (P8D2Cons (P8D2Atom [195; 169])
+    (P8D2Cons (P8D2Record (P8D2FieldCons [254] (P8D2Atom [])
+      P8D2FieldNil)) P8D2Nil)) in
+  p8_h9_normalize_form (p8_h9_map_text p8_h9_prefix_valid_text bad) = None.
+Proof.
+  cbn zeta. rewrite p8_h9_normalize_valid_mapped_text.
+  - reflexivity.
+  - apply p8_h9_prefix_valid_text_validity.
+  - apply p8_h9_prefix_valid_text_order.
+Qed.
+
+Print Assumptions p8_h9_compare_valid_mapped_text.
+Print Assumptions p8_h9_compare_valid_mapped_members.
+Print Assumptions p8_h9_compare_valid_mapped_fields.
+Print Assumptions p8_h9_insert_strict_map_on.
+Print Assumptions p8_h9_sort_strict_map_on.
+Print Assumptions p8_h9_sort_valid_mapped_members.
+Print Assumptions p8_h9_sort_valid_mapped_fields.
+Print Assumptions p8_h9_normalize_valid_mapped_text.
+Print Assumptions p8_h9_normalize_valid_mapped_children.
+Print Assumptions p8_h9_normalize_valid_mapped_values.
+Print Assumptions p8_h9_compare_normalized_valid_mapped_text.
+Print Assumptions p8_h9_prefix_valid_text_validity.
+Print Assumptions p8_h9_prefix_valid_text_order.
+Print Assumptions p8_h9_valid_text_embedding_collapses_malformed_streams.
+Print Assumptions p8_h9_valid_text_embedding_compares_nested_unsorted_records.
+Print Assumptions p8_h9_valid_text_embedding_still_refuses_nested_malformed_key.
