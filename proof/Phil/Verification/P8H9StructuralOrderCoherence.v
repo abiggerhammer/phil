@@ -3459,3 +3459,89 @@ Print Assumptions p8_h9_valid_fields_valid_mapped_text.
 Print Assumptions p8_h9_valid_text_embedding_preserves_nested_prefix_order.
 Print Assumptions p8_h9_valid_text_embedding_reflects_tied_nested_members.
 Print Assumptions p8_h9_valid_text_embedding_keeps_malformed_nested_value_invalid.
+
+Section P8H9RawTextOrderEmbedding.
+
+(* D2 comparison consumes the presented order even when normalization
+   would reorder or reject the input. Require valid text at each leaf
+   without imposing any order or uniqueness on the intervening lists. *)
+Definition p8_h9_all_text_valid (f : P8D2Form) : Prop :=
+  Forall (fun bytes => p8_d2_text_valid bytes = true) (p8_h9_form_texts f).
+
+Definition p8_h9_all_member_text_valid (xs : P8D2Forms) : Prop :=
+  Forall (fun bytes => p8_d2_text_valid bytes = true) (p8_h9_member_texts xs).
+
+Definition p8_h9_all_field_text_valid (xs : P8D2Fields) : Prop :=
+  Forall (fun bytes => p8_d2_text_valid bytes = true) (p8_h9_field_texts xs).
+
+Context (embed : list nat -> list nat).
+Hypothesis EmbedValidOrder : forall x y,
+  p8_d2_text_valid x = true -> p8_d2_text_valid y = true ->
+  p8_d2_compare_bytes (embed x) (embed y) = p8_d2_compare_bytes x y.
+
+Fixpoint p8_h9_compare_text_valid_mapped_form (x : P8D2Form) {struct x} :
+  forall y, p8_h9_all_text_valid x -> p8_h9_all_text_valid y ->
+  p8_d2_compare_form (p8_h9_map_text embed x) (p8_h9_map_text embed y) =
+  p8_d2_compare_form x y
+with p8_h9_compare_text_valid_mapped_members (xs : P8D2Forms) {struct xs} :
+  forall ys, p8_h9_all_member_text_valid xs -> p8_h9_all_member_text_valid ys ->
+  p8_d2_compare_forms (p8_h9_map_member_text embed xs)
+    (p8_h9_map_member_text embed ys) = p8_d2_compare_forms xs ys
+with p8_h9_compare_text_valid_mapped_fields (xs : P8D2Fields) {struct xs} :
+  forall ys, p8_h9_all_field_text_valid xs -> p8_h9_all_field_text_valid ys ->
+  p8_d2_compare_fields (p8_h9_map_field_text embed xs)
+    (p8_h9_map_field_text embed ys) = p8_d2_compare_fields xs ys.
+Proof.
+  - destruct x, y; intros Left Right; cbn; try reflexivity.
+    + unfold p8_h9_all_text_valid in Left, Right. cbn in Left, Right.
+      apply Forall_inv in Left. apply Forall_inv in Right.
+      now apply EmbedValidOrder.
+    + now apply p8_h9_compare_text_valid_mapped_members.
+    + now apply p8_h9_compare_text_valid_mapped_members.
+    + now apply p8_h9_compare_text_valid_mapped_fields.
+  - destruct xs as [|x tail], ys as [|y rest]; intros Left Right;
+      cbn; try reflexivity.
+    unfold p8_h9_all_member_text_valid in Left, Right. cbn in Left, Right.
+    apply Forall_app in Left as [VX VTail].
+    apply Forall_app in Right as [VY VRest].
+    now rewrite (p8_h9_compare_text_valid_mapped_form x y VX VY),
+      (p8_h9_compare_text_valid_mapped_members tail rest VTail VRest).
+  - destruct xs as [|key x tail], ys as [|key' y rest]; intros Left Right;
+      cbn; try reflexivity.
+    unfold p8_h9_all_field_text_valid in Left, Right. cbn in Left, Right.
+    apply Forall_cons_iff in Left as [VK Left].
+    apply Forall_cons_iff in Right as [VK' Right].
+    apply Forall_app in Left as [VX VTail].
+    apply Forall_app in Right as [VY VRest].
+    now rewrite (EmbedValidOrder key key' VK VK'),
+      (p8_h9_compare_text_valid_mapped_form x y VX VY),
+      (p8_h9_compare_text_valid_mapped_fields tail rest VTail VRest).
+Qed.
+
+End P8H9RawTextOrderEmbedding.
+
+Example p8_h9_raw_text_order_ties_rejected_prefix_before_field_tail :
+  let short := [195; 169] in
+  let long := [195; 169; 0] in
+  let repeated := P8D2Ordered (P8D2Cons (P8D2Atom short) P8D2Nil) in
+  let duplicate := P8D2Unordered
+    (P8D2Cons repeated (P8D2Cons repeated P8D2Nil)) in
+  let record := fun bytes => P8D2Record (P8D2FieldCons short duplicate
+    (P8D2FieldCons long (P8D2Atom bytes) P8D2FieldNil)) in
+  p8_h9_normalize_form (record short) = None /\
+  p8_d2_compare_form
+    (p8_h9_map_text p8_h9_prefix_valid_text (record short))
+    (p8_h9_map_text p8_h9_prefix_valid_text (record long)) = Lt.
+Proof.
+  cbv zeta. split; [reflexivity|].
+  rewrite p8_h9_compare_text_valid_mapped_form.
+  - reflexivity.
+  - exact p8_h9_prefix_valid_text_order.
+  - unfold p8_h9_all_text_valid. cbn. repeat constructor.
+  - unfold p8_h9_all_text_valid. cbn. repeat constructor.
+Qed.
+
+Print Assumptions p8_h9_compare_text_valid_mapped_form.
+Print Assumptions p8_h9_compare_text_valid_mapped_members.
+Print Assumptions p8_h9_compare_text_valid_mapped_fields.
+Print Assumptions p8_h9_raw_text_order_ties_rejected_prefix_before_field_tail.
