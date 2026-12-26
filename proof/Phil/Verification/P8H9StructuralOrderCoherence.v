@@ -2776,3 +2776,177 @@ Print Assumptions p8_h9_text_nul_prefix_valid.
 Print Assumptions p8_h9_compare_normalized_nul_prefix.
 Print Assumptions p8_h9_nul_prefix_orders_nested_unsorted_records.
 Print Assumptions p8_h9_nul_prefix_keeps_malformed_nested_key_rejected.
+
+Section P8H9TextEmbeddingStrictOrder.
+
+Context (embed : list nat -> list nat).
+Hypothesis EmbedOrder : forall x y,
+  p8_d2_compare_bytes (embed x) (embed y) = p8_d2_compare_bytes x y.
+
+Local Lemma p8_h9_all_later_members_mapped_text : forall x xs,
+  p8_d2_all_later_less (p8_h9_map_text embed x)
+    (p8_h9_map_member_text embed xs) = p8_d2_all_later_less x xs.
+Proof.
+  intros x xs. induction xs as [|y tail IH]; [reflexivity|].
+  cbn. unfold p8_d2_less.
+  now rewrite (p8_h9_compare_mapped_text embed EmbedOrder x y), IH.
+Qed.
+
+Theorem p8_h9_strict_members_mapped_text : forall xs,
+  p8_d2_strict_members (p8_h9_map_member_text embed xs) =
+  p8_d2_strict_members xs.
+Proof.
+  induction xs as [|x tail IH]; [reflexivity|].
+  cbn. now rewrite p8_h9_all_later_members_mapped_text, IH.
+Qed.
+
+Local Lemma p8_h9_all_later_keys_mapped_text : forall key xs,
+  p8_d2_all_later_keys (embed key) (p8_h9_map_field_text embed xs) =
+  p8_d2_all_later_keys key xs.
+Proof.
+  intros key xs. induction xs as [|k value tail IH]; [reflexivity|].
+  cbn. unfold p8_d2_key_less. now rewrite EmbedOrder, IH.
+Qed.
+
+Theorem p8_h9_strict_keys_mapped_text : forall xs,
+  p8_d2_strict_keys (p8_h9_map_field_text embed xs) = p8_d2_strict_keys xs.
+Proof.
+  induction xs as [|key value tail IH]; [reflexivity|].
+  cbn. now rewrite p8_h9_all_later_keys_mapped_text, IH.
+Qed.
+
+End P8H9TextEmbeddingStrictOrder.
+
+Section P8H9TextMapRearrangement.
+
+Context (transform : list nat -> list nat).
+
+(* Mapping also respects rearrangement on inputs that cannot normalize. *)
+Local Lemma p8_h9_rearranged_text_map_mutual :
+  (forall x y, p8_h9_rearranged x y ->
+    p8_h9_rearranged (p8_h9_map_text transform x)
+      (p8_h9_map_text transform y)) /\
+  (forall xs ys, p8_h9_rearranged_children xs ys ->
+    p8_h9_rearranged_children (p8_h9_map_member_text transform xs)
+      (p8_h9_map_member_text transform ys)) /\
+  (forall xs ys, p8_h9_rearranged_values xs ys ->
+    p8_h9_rearranged_values (p8_h9_map_field_text transform xs)
+      (p8_h9_map_field_text transform ys)).
+Proof.
+  apply p8_h9_rearranged_mutual_induction.
+  - intro bytes. apply p8_h9_rearranged_atom.
+  - intros xs ys _ IH. now apply p8_h9_rearranged_ordered.
+  - intros xs ys _ IH. now apply p8_h9_rearranged_unordered_children.
+  - intros xs ys Permuted. apply p8_h9_rearranged_unordered_permutation.
+    rewrite !p8_h9_normalizer_members_map. now apply Permutation_map.
+  - intros xs ys _ IH. now apply p8_h9_rearranged_record_values.
+  - intros xs ys Permuted. apply p8_h9_rearranged_record_permutation.
+    rewrite !p8_h9_normalizer_fields_map. now apply Permutation_map.
+  - intros x y _ IH. now apply p8_h9_rearranged_sym.
+  - intros x y z _ First _ Second.
+    exact (p8_h9_rearranged_trans _ _ _ First Second).
+  - apply p8_h9_rearranged_nil.
+  - intros x y xs ys _ Head _ Tail. now apply p8_h9_rearranged_cons.
+  - apply p8_h9_rearranged_field_nil.
+  - intros key x y xs ys _ Head _ Tail. now apply p8_h9_rearranged_field_cons.
+Qed.
+
+Theorem p8_h9_rearranged_text_map : forall x y,
+  p8_h9_rearranged x y ->
+  p8_h9_rearranged (p8_h9_map_text transform x) (p8_h9_map_text transform y).
+Proof. exact (proj1 p8_h9_rearranged_text_map_mutual). Qed.
+
+End P8H9TextMapRearrangement.
+
+Section P8H9TextMapRetraction.
+
+Context (transform recover : list nat -> list nat).
+Hypothesis RecoverText : forall bytes, recover (transform bytes) = bytes.
+
+Local Fixpoint p8_h9_recover_mapped_text (f : P8D2Form) {struct f} :
+  p8_h9_map_text recover (p8_h9_map_text transform f) = f
+with p8_h9_recover_mapped_member_text (xs : P8D2Forms) {struct xs} :
+  p8_h9_map_member_text recover (p8_h9_map_member_text transform xs) = xs
+with p8_h9_recover_mapped_field_text (xs : P8D2Fields) {struct xs} :
+  p8_h9_map_field_text recover (p8_h9_map_field_text transform xs) = xs.
+Proof.
+  - destruct f; cbn.
+    + now rewrite RecoverText.
+    + now rewrite p8_h9_recover_mapped_member_text.
+    + now rewrite p8_h9_recover_mapped_member_text.
+    + now rewrite p8_h9_recover_mapped_field_text.
+  - destruct xs; cbn; [reflexivity|].
+    now rewrite p8_h9_recover_mapped_text, p8_h9_recover_mapped_member_text.
+  - destruct xs; cbn; [reflexivity|].
+    now rewrite RecoverText, p8_h9_recover_mapped_text,
+      p8_h9_recover_mapped_field_text.
+Qed.
+
+Theorem p8_h9_rearranged_retractable_text_map : forall x y,
+  p8_h9_rearranged (p8_h9_map_text transform x) (p8_h9_map_text transform y) <->
+  p8_h9_rearranged x y.
+Proof.
+  intros x y. split.
+  - intro Mapped. apply (p8_h9_rearranged_text_map recover) in Mapped.
+    now rewrite !p8_h9_recover_mapped_text in Mapped.
+  - apply p8_h9_rearranged_text_map.
+Qed.
+
+End P8H9TextMapRetraction.
+
+Example p8_h9_nul_prefix_keeps_equal_nested_members_non_strict :
+  let key := [195; 169] in
+  let nested := P8D2Record (P8D2FieldCons key (P8D2Atom key) P8D2FieldNil) in
+  p8_d2_strict_members
+    (p8_h9_map_member_text (cons 0) (P8D2Cons nested (P8D2Cons nested P8D2Nil))) =
+  false.
+Proof.
+  cbv zeta.
+  rewrite p8_h9_strict_members_mapped_text by
+    exact (p8_h9_compare_bytes_common_prefix [0]).
+  reflexivity.
+Qed.
+
+Example p8_h9_nul_prefix_keeps_prefix_keys_strict :
+  let short := [195; 169] in
+  let long := [195; 169; 0] in
+  p8_d2_strict_keys (p8_h9_map_field_text (cons 0)
+    (P8D2FieldCons short (P8D2Atom long)
+      (P8D2FieldCons long (P8D2Atom short) P8D2FieldNil))) = true.
+Proof.
+  cbv zeta.
+  rewrite p8_h9_strict_keys_mapped_text by
+    exact (p8_h9_compare_bytes_common_prefix [0]).
+  reflexivity.
+Qed.
+
+Example p8_h9_nul_prefix_respects_rearrangement_of_rejected_records :
+  let good := [195; 169] in
+  let bad := [192; 128] in
+  let left := P8D2Record (P8D2FieldCons good (P8D2Atom bad)
+    (P8D2FieldCons bad (P8D2Atom good) P8D2FieldNil)) in
+  let right := P8D2Record (P8D2FieldCons bad (P8D2Atom good)
+    (P8D2FieldCons good (P8D2Atom bad) P8D2FieldNil)) in
+  p8_h9_rearranged (p8_h9_map_text (cons 0) left) (p8_h9_map_text (cons 0) right)
+  /\ p8_h9_normalize_form (p8_h9_map_text (cons 0) left) = None.
+Proof.
+  cbv zeta. split.
+  - rewrite (p8_h9_rearranged_retractable_text_map (cons 0) (@tl nat))
+      by reflexivity.
+    apply p8_h9_rearranged_record_permutation. apply perm_swap.
+  - reflexivity.
+Qed.
+
+Print Assumptions p8_h9_all_later_members_mapped_text.
+Print Assumptions p8_h9_strict_members_mapped_text.
+Print Assumptions p8_h9_all_later_keys_mapped_text.
+Print Assumptions p8_h9_strict_keys_mapped_text.
+Print Assumptions p8_h9_rearranged_text_map_mutual.
+Print Assumptions p8_h9_rearranged_text_map.
+Print Assumptions p8_h9_recover_mapped_text.
+Print Assumptions p8_h9_recover_mapped_member_text.
+Print Assumptions p8_h9_recover_mapped_field_text.
+Print Assumptions p8_h9_rearranged_retractable_text_map.
+Print Assumptions p8_h9_nul_prefix_keeps_equal_nested_members_non_strict.
+Print Assumptions p8_h9_nul_prefix_keeps_prefix_keys_strict.
+Print Assumptions p8_h9_nul_prefix_respects_rearrangement_of_rejected_records.
