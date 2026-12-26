@@ -1031,3 +1031,526 @@ Print Assumptions p8_h9_d2_nested_text_roundtrip_non_ascii_prefix.
 Print Assumptions p8_h9_d2_bad_nested_record_key_rejected.
 
 End P8H9D2TextRoundtrip.
+
+From Stdlib Require Import Sorting.Sorted Sorting.Permutation.
+
+Section P8H9RecursiveNormalization.
+
+(* Strict insertion retains each entry and rejects comparator equality. *)
+Fixpoint p8_h9_insert_strict {A : Type} (compare : A -> A -> comparison)
+    (x : A) (xs : list A) : option (list A) :=
+  match xs with
+  | [] => Some [x]
+  | y :: tail =>
+      match compare x y with
+      | Eq => None
+      | Lt => Some (x :: xs)
+      | Gt => option_map (cons y) (p8_h9_insert_strict compare x tail)
+      end
+  end.
+
+Fixpoint p8_h9_sort_strict {A : Type} (compare : A -> A -> comparison)
+    (xs : list A) : option (list A) :=
+  match xs with
+  | [] => Some []
+  | x :: tail =>
+      match p8_h9_sort_strict compare tail with
+      | None => None
+      | Some sorted => p8_h9_insert_strict compare x sorted
+      end
+  end.
+
+Lemma p8_h9_insert_strict_permutation :
+  forall A (compare : A -> A -> comparison) x xs ys,
+    p8_h9_insert_strict compare x xs = Some ys ->
+    Permutation (x :: xs) ys.
+Proof.
+  intros A compare x xs. induction xs as [|y tail IH]; intros ys H.
+  - cbn in H. inversion H. reflexivity.
+  - cbn in H. destruct (compare x y); try discriminate.
+    + inversion H. reflexivity.
+    + destruct (p8_h9_insert_strict compare x tail) as [rest|] eqn:E;
+        try discriminate.
+      inversion H; subst. eapply Permutation_trans.
+      * apply perm_swap.
+      * apply perm_skip, IH. reflexivity.
+Qed.
+
+Lemma p8_h9_insert_strict_sorted :
+  forall A (compare : A -> A -> comparison),
+    (forall x y, compare x y = Gt -> compare y x = Lt) ->
+    (forall x y z, compare x y = Lt -> compare y z = Lt -> compare x z = Lt) ->
+    forall x xs ys,
+      StronglySorted (fun a b => compare a b = Lt) xs ->
+      p8_h9_insert_strict compare x xs = Some ys ->
+      StronglySorted (fun a b => compare a b = Lt) ys.
+Proof.
+  intros A compare reverse trans x xs.
+  induction xs as [|y tail IH]; intros ys Hsorted Hinsert.
+  - cbn in Hinsert. inversion Hinsert; subst. repeat constructor.
+  - inversion Hsorted as [|? ? Htail Hall]; subst.
+    cbn in Hinsert. destruct (compare x y) eqn:E; try discriminate.
+    + inversion Hinsert; subst. constructor; [exact Hsorted|].
+      constructor; [exact E|].
+      eapply Forall_impl; [|exact Hall].
+      intros z Hyz. eapply trans; eassumption.
+    + destruct (p8_h9_insert_strict compare x tail) as [rest|] eqn:F;
+        try discriminate.
+      inversion Hinsert; subst. constructor.
+      * apply IH; [exact Htail|reflexivity].
+      * eapply Permutation_Forall.
+        -- eapply p8_h9_insert_strict_permutation. exact F.
+        -- constructor; [now apply reverse|exact Hall].
+Qed.
+
+Lemma p8_h9_sort_strict_permutation :
+  forall A (compare : A -> A -> comparison) xs ys,
+    p8_h9_sort_strict compare xs = Some ys -> Permutation xs ys.
+Proof.
+  intros A compare xs. induction xs as [|x tail IH]; intros ys H.
+  - cbn in H. inversion H. reflexivity.
+  - cbn in H. destruct (p8_h9_sort_strict compare tail) as [rest|];
+      try discriminate.
+    eapply Permutation_trans.
+    + apply perm_skip, IH. reflexivity.
+    + eapply p8_h9_insert_strict_permutation. exact H.
+Qed.
+
+Lemma p8_h9_sort_strict_sorted :
+  forall A (compare : A -> A -> comparison),
+    (forall x y, compare x y = Gt -> compare y x = Lt) ->
+    (forall x y z, compare x y = Lt -> compare y z = Lt -> compare x z = Lt) ->
+    forall xs ys, p8_h9_sort_strict compare xs = Some ys ->
+      StronglySorted (fun a b => compare a b = Lt) ys.
+Proof.
+  intros A compare reverse trans xs. induction xs as [|x tail IH]; intros ys H.
+  - cbn in H. inversion H. constructor.
+  - cbn in H. destruct (p8_h9_sort_strict compare tail) as [rest|];
+      try discriminate.
+    eapply p8_h9_insert_strict_sorted; try eassumption.
+    apply IH. reflexivity.
+Qed.
+
+Lemma p8_h9_sort_strict_fixed :
+  forall A (compare : A -> A -> comparison) xs,
+    StronglySorted (fun a b => compare a b = Lt) xs ->
+    p8_h9_sort_strict compare xs = Some xs.
+Proof.
+  intros A compare xs H. induction H as [|x tail Hsorted IH Hall].
+  - reflexivity.
+  - cbn. rewrite IH. destruct tail as [|y rest]; [reflexivity|].
+    inversion Hall as [|? ? Hxy ?]; subst. cbn. now rewrite Hxy.
+Qed.
+
+Fixpoint p8_h9_normalizer_members (xs : P8D2Forms) : list P8D2Form :=
+  match xs with
+  | P8D2Nil => []
+  | P8D2Cons x tail => x :: p8_h9_normalizer_members tail
+  end.
+
+Fixpoint p8_h9_normalizer_fields (xs : P8D2Fields) :
+    list (list nat * P8D2Form) :=
+  match xs with
+  | P8D2FieldNil => []
+  | P8D2FieldCons key value tail =>
+      (key, value) :: p8_h9_normalizer_fields tail
+  end.
+
+Definition p8_h9_pack_members : list P8D2Form -> P8D2Forms :=
+  fold_right P8D2Cons P8D2Nil.
+
+Definition p8_h9_pack_fields : list (list nat * P8D2Form) -> P8D2Fields :=
+  fold_right (fun entry => P8D2FieldCons (fst entry) (snd entry)) P8D2FieldNil.
+
+Definition p8_h9_compare_entry_keys
+    (a b : list nat * P8D2Form) : comparison :=
+  p8_d2_compare_bytes (fst a) (fst b).
+
+Definition p8_h9_valid_entry (entry : list nat * P8D2Form) : Prop :=
+  p8_d2_text_valid (fst entry) = true /\ p8_d2_valid_form (snd entry) = true.
+
+Lemma p8_h9_pack_members_inverse : forall xs,
+  p8_h9_pack_members (p8_h9_normalizer_members xs) = xs.
+Proof. induction xs; cbn; congruence. Qed.
+
+Lemma p8_h9_pack_fields_inverse : forall xs,
+  p8_h9_pack_fields (p8_h9_normalizer_fields xs) = xs.
+Proof. induction xs; cbn; congruence. Qed.
+
+Lemma p8_h9_pack_members_valid : forall xs,
+  p8_d2_valid_forms (p8_h9_pack_members xs) = true <->
+  Forall (fun x => p8_d2_valid_form x = true) xs.
+Proof.
+  induction xs as [|x tail IH]; cbn.
+  - split; constructor.
+  - rewrite Bool.andb_true_iff, IH. split.
+    + intros [Hx Htail]. now constructor.
+    + intros H. now inversion H.
+Qed.
+
+Lemma p8_h9_pack_fields_valid : forall xs,
+  p8_d2_valid_fields (p8_h9_pack_fields xs) = true <->
+  Forall p8_h9_valid_entry xs.
+Proof.
+  induction xs as [|[key value] tail IH]; cbn.
+  - split; constructor.
+  - rewrite !Bool.andb_true_iff, IH. split.
+    + intros [[Hkey Hvalue] Htail]. now constructor.
+    + intros H. inversion H as [|? ? [Hkey Hvalue] Htail]; subst. auto.
+Qed.
+
+Lemma p8_h9_pack_members_later : forall x xs,
+  p8_d2_all_later_less x (p8_h9_pack_members xs) = true <->
+  Forall (fun y => p8_d2_compare_form x y = Lt) xs.
+Proof.
+  intros x xs. induction xs as [|y tail IH]; cbn.
+  - split; constructor.
+  - rewrite Bool.andb_true_iff, IH.
+    unfold p8_d2_less. split.
+    + intros [H Htail]. constructor; [|exact Htail].
+      now destruct (p8_d2_compare_form x y).
+    + intros H. inversion H as [|? ? Hxy Htail]; subst.
+      now rewrite Hxy.
+Qed.
+
+Lemma p8_h9_pack_fields_later : forall entry xs,
+  p8_d2_all_later_keys (fst entry) (p8_h9_pack_fields xs) = true <->
+  Forall (fun y => p8_h9_compare_entry_keys entry y = Lt) xs.
+Proof.
+  intros entry xs. induction xs as [|[key value] tail IH]; cbn.
+  - split; constructor.
+  - rewrite Bool.andb_true_iff, IH.
+    unfold p8_d2_key_less, p8_h9_compare_entry_keys.
+    cbn. split.
+    + intros [H Htail]. constructor; [|exact Htail].
+      change (p8_d2_compare_bytes (fst entry) key = Lt).
+      now destruct (p8_d2_compare_bytes (fst entry) key).
+    + intros H. inversion H as [|? ? Hxy Htail]; subst.
+      cbn in Hxy. now rewrite Hxy.
+Qed.
+
+Lemma p8_h9_pack_members_strict : forall xs,
+  p8_d2_strict_members (p8_h9_pack_members xs) = true <->
+  StronglySorted (fun x y => p8_d2_compare_form x y = Lt) xs.
+Proof.
+  induction xs as [|x tail IH]; cbn.
+  - split; constructor.
+  - rewrite Bool.andb_true_iff, p8_h9_pack_members_later, IH. split.
+    + intros [Hall Htail]. now constructor.
+    + intros H. now inversion H.
+Qed.
+
+Lemma p8_h9_pack_fields_strict : forall xs,
+  p8_d2_strict_keys (p8_h9_pack_fields xs) = true <->
+  StronglySorted (fun x y => p8_h9_compare_entry_keys x y = Lt) xs.
+Proof.
+  induction xs as [|[key value] tail IH]; cbn.
+  - split; constructor.
+  - change (p8_d2_all_later_keys (fst (key, value)) (p8_h9_pack_fields tail)
+       && p8_d2_strict_keys (p8_h9_pack_fields tail) = true <->
+       StronglySorted (fun x y => p8_h9_compare_entry_keys x y = Lt)
+         ((key, value) :: tail)).
+    rewrite Bool.andb_true_iff, p8_h9_pack_fields_later, IH. split.
+    + intros [Hall Htail]. now constructor.
+    + intros H. now inversion H.
+Qed.
+
+Definition p8_h9_normalize_members_order (xs : P8D2Forms) : option P8D2Forms :=
+  option_map p8_h9_pack_members
+    (p8_h9_sort_strict p8_d2_compare_form (p8_h9_normalizer_members xs)).
+
+Definition p8_h9_normalize_fields_order (xs : P8D2Fields) : option P8D2Fields :=
+  option_map p8_h9_pack_fields
+    (p8_h9_sort_strict p8_h9_compare_entry_keys (p8_h9_normalizer_fields xs)).
+
+Lemma p8_h9_normalize_members_order_sound : forall xs ys,
+  p8_d2_valid_forms xs = true ->
+  p8_h9_normalize_members_order xs = Some ys ->
+  p8_d2_strict_members ys = true /\ p8_d2_valid_forms ys = true.
+Proof.
+  intros xs ys Hvalid H.
+  unfold p8_h9_normalize_members_order in H.
+  destruct (p8_h9_sort_strict p8_d2_compare_form (p8_h9_normalizer_members xs))
+    as [sorted|] eqn:E; try discriminate.
+  inversion H; subst ys. split.
+  - apply p8_h9_pack_members_strict. eapply p8_h9_sort_strict_sorted.
+    + intros a b Hgt. now rewrite (p8_h9_compare_form_reversal b a), Hgt.
+    + exact p8_h9_compare_form_lt_transitive.
+    + exact E.
+  - apply p8_h9_pack_members_valid. eapply Permutation_Forall.
+    + eapply p8_h9_sort_strict_permutation. exact E.
+    + apply p8_h9_pack_members_valid. now rewrite p8_h9_pack_members_inverse.
+Qed.
+
+Lemma p8_h9_normalize_fields_order_sound : forall xs ys,
+  p8_d2_valid_fields xs = true ->
+  p8_h9_normalize_fields_order xs = Some ys ->
+  p8_d2_strict_keys ys = true /\ p8_d2_valid_fields ys = true.
+Proof.
+  intros xs ys Hvalid H.
+  unfold p8_h9_normalize_fields_order in H.
+  destruct (p8_h9_sort_strict p8_h9_compare_entry_keys
+    (p8_h9_normalizer_fields xs)) as [sorted|] eqn:E; try discriminate.
+  inversion H; subst ys. split.
+  - apply p8_h9_pack_fields_strict. eapply p8_h9_sort_strict_sorted.
+    + intros a b Hgt. unfold p8_h9_compare_entry_keys in *.
+      now rewrite (p8_h9_compare_bytes_reversal (fst b) (fst a)), Hgt.
+    + intros a b c. apply p8_h9_compare_bytes_lt_transitive.
+    + exact E.
+  - apply p8_h9_pack_fields_valid. eapply Permutation_Forall.
+    + eapply p8_h9_sort_strict_permutation. exact E.
+    + apply p8_h9_pack_fields_valid. now rewrite p8_h9_pack_fields_inverse.
+Qed.
+
+Lemma p8_h9_normalize_members_order_fixed : forall xs,
+  p8_d2_strict_members xs = true ->
+  p8_h9_normalize_members_order xs = Some xs.
+Proof.
+  intros xs H. unfold p8_h9_normalize_members_order.
+  rewrite p8_h9_sort_strict_fixed.
+  - cbn. now rewrite p8_h9_pack_members_inverse.
+  - apply p8_h9_pack_members_strict. now rewrite p8_h9_pack_members_inverse.
+Qed.
+
+Lemma p8_h9_normalize_fields_order_fixed : forall xs,
+  p8_d2_strict_keys xs = true ->
+  p8_h9_normalize_fields_order xs = Some xs.
+Proof.
+  intros xs H. unfold p8_h9_normalize_fields_order.
+  rewrite p8_h9_sort_strict_fixed.
+  - cbn. now rewrite p8_h9_pack_fields_inverse.
+  - apply p8_h9_pack_fields_strict. now rewrite p8_h9_pack_fields_inverse.
+Qed.
+
+Lemma p8_h9_normalizer_members_pack : forall xs,
+  p8_h9_normalizer_members (p8_h9_pack_members xs) = xs.
+Proof. induction xs; cbn; congruence. Qed.
+
+Lemma p8_h9_normalizer_fields_pack : forall xs,
+  p8_h9_normalizer_fields (p8_h9_pack_fields xs) = xs.
+Proof. induction xs as [|[key value] tail IH]; cbn; congruence. Qed.
+
+Theorem p8_h9_normalize_members_order_permutation : forall xs ys,
+  p8_h9_normalize_members_order xs = Some ys ->
+  Permutation (p8_h9_normalizer_members xs) (p8_h9_normalizer_members ys).
+Proof.
+  intros xs ys H. unfold p8_h9_normalize_members_order in H.
+  destruct (p8_h9_sort_strict p8_d2_compare_form (p8_h9_normalizer_members xs))
+    as [sorted|] eqn:E; try discriminate.
+  inversion H; subst. rewrite p8_h9_normalizer_members_pack.
+  now apply p8_h9_sort_strict_permutation in E.
+Qed.
+
+Theorem p8_h9_normalize_fields_order_permutation : forall xs ys,
+  p8_h9_normalize_fields_order xs = Some ys ->
+  Permutation (p8_h9_normalizer_fields xs) (p8_h9_normalizer_fields ys).
+Proof.
+  intros xs ys H. unfold p8_h9_normalize_fields_order in H.
+  destruct (p8_h9_sort_strict p8_h9_compare_entry_keys
+    (p8_h9_normalizer_fields xs)) as [sorted|] eqn:E; try discriminate.
+  inversion H; subst. rewrite p8_h9_normalizer_fields_pack.
+  now apply p8_h9_sort_strict_permutation in E.
+Qed.
+
+(* Children are normalized before they can be compared at a parent.
+   Ordered nodes keep list positions. Record insertion compares keys only. *)
+Fixpoint p8_h9_normalize_form (f : P8D2Form) {struct f} : option P8D2Form :=
+  match f with
+  | P8D2Atom bytes => if p8_d2_text_valid bytes then Some f else None
+  | P8D2Ordered xs => option_map P8D2Ordered (p8_h9_normalize_children xs)
+  | P8D2Unordered xs =>
+      match p8_h9_normalize_children xs with
+      | Some children => option_map P8D2Unordered
+          (p8_h9_normalize_members_order children)
+      | None => None
+      end
+  | P8D2Record xs =>
+      match p8_h9_normalize_values xs with
+      | Some entries => option_map P8D2Record
+          (p8_h9_normalize_fields_order entries)
+      | None => None
+      end
+  end
+with p8_h9_normalize_children (xs : P8D2Forms) {struct xs} : option P8D2Forms :=
+  match xs with
+  | P8D2Nil => Some P8D2Nil
+  | P8D2Cons x tail =>
+      match p8_h9_normalize_form x with
+      | Some y => option_map (P8D2Cons y) (p8_h9_normalize_children tail)
+      | None => None
+      end
+  end
+with p8_h9_normalize_values (xs : P8D2Fields) {struct xs} : option P8D2Fields :=
+  match xs with
+  | P8D2FieldNil => Some P8D2FieldNil
+  | P8D2FieldCons key value tail =>
+      if p8_d2_text_valid key then
+        match p8_h9_normalize_form value with
+        | Some y => option_map (P8D2FieldCons key y) (p8_h9_normalize_values tail)
+        | None => None
+        end
+      else None
+  end.
+
+Fixpoint p8_h9_normalize_form_sound (f : P8D2Form) {struct f} :
+  forall result, p8_h9_normalize_form f = Some result ->
+    p8_d2_valid_form result = true
+with p8_h9_normalize_children_sound (xs : P8D2Forms) {struct xs} :
+  forall result, p8_h9_normalize_children xs = Some result ->
+    p8_d2_valid_forms result = true
+with p8_h9_normalize_values_sound (xs : P8D2Fields) {struct xs} :
+  forall result, p8_h9_normalize_values xs = Some result ->
+    p8_d2_valid_fields result = true.
+Proof.
+  - destruct f as [bytes|xs|xs|xs]; intros result H; cbn in H.
+    + destruct (p8_d2_text_valid bytes) eqn:E; try discriminate.
+      inversion H; subst. exact E.
+    + destruct (p8_h9_normalize_children xs) as [children|] eqn:E;
+        try discriminate.
+      inversion H; subst. exact (p8_h9_normalize_children_sound xs _ E).
+    + destruct (p8_h9_normalize_children xs) as [children|] eqn:E;
+        try discriminate.
+      destruct (p8_h9_normalize_members_order children) as [sorted|] eqn:S;
+        try discriminate.
+      inversion H; subst. cbn. apply Bool.andb_true_iff.
+      apply (p8_h9_normalize_members_order_sound children); [|exact S].
+      exact (p8_h9_normalize_children_sound xs _ E).
+    + destruct (p8_h9_normalize_values xs) as [entries|] eqn:E;
+        try discriminate.
+      destruct (p8_h9_normalize_fields_order entries) as [sorted|] eqn:S;
+        try discriminate.
+      inversion H; subst. cbn. apply Bool.andb_true_iff.
+      apply (p8_h9_normalize_fields_order_sound entries); [|exact S].
+      exact (p8_h9_normalize_values_sound xs _ E).
+  - destruct xs as [|x tail]; intros result H; cbn in H.
+    + now inversion H.
+    + destruct (p8_h9_normalize_form x) as [y|] eqn:E; try discriminate.
+      destruct (p8_h9_normalize_children tail) as [rest|] eqn:F; try discriminate.
+      inversion H; subst. cbn.
+      now rewrite (p8_h9_normalize_form_sound x _ E),
+        (p8_h9_normalize_children_sound tail _ F).
+  - destruct xs as [|key value tail]; intros result H; cbn in H.
+    + now inversion H.
+    + destruct (p8_d2_text_valid key) eqn:K; try discriminate.
+      destruct (p8_h9_normalize_form value) as [y|] eqn:E; try discriminate.
+      destruct (p8_h9_normalize_values tail) as [rest|] eqn:F; try discriminate.
+      inversion H; subst. cbn.
+      now rewrite K, (p8_h9_normalize_form_sound value _ E),
+        (p8_h9_normalize_values_sound tail _ F).
+Qed.
+
+Fixpoint p8_h9_normalize_form_fixed (f : P8D2Form) {struct f} :
+  p8_d2_valid_form f = true -> p8_h9_normalize_form f = Some f
+with p8_h9_normalize_children_fixed (xs : P8D2Forms) {struct xs} :
+  p8_d2_valid_forms xs = true -> p8_h9_normalize_children xs = Some xs
+with p8_h9_normalize_values_fixed (xs : P8D2Fields) {struct xs} :
+  p8_d2_valid_fields xs = true -> p8_h9_normalize_values xs = Some xs.
+Proof.
+  - destruct f as [bytes|xs|xs|xs]; intro H; cbn in *.
+    + now rewrite H.
+    + now rewrite (p8_h9_normalize_children_fixed xs H).
+    + apply Bool.andb_true_iff in H as [Horder Hvalid].
+      rewrite (p8_h9_normalize_children_fixed xs Hvalid).
+      now rewrite p8_h9_normalize_members_order_fixed.
+    + apply Bool.andb_true_iff in H as [Horder Hvalid].
+      rewrite (p8_h9_normalize_values_fixed xs Hvalid).
+      now rewrite p8_h9_normalize_fields_order_fixed.
+  - destruct xs as [|x tail]; intro H; cbn in *; [reflexivity|].
+    apply Bool.andb_true_iff in H as [Hx Htail].
+    now rewrite (p8_h9_normalize_form_fixed x Hx),
+      (p8_h9_normalize_children_fixed tail Htail).
+  - destruct xs as [|key value tail]; intro H; cbn in *; [reflexivity|].
+    rewrite !Bool.andb_true_iff in H. destruct H as [[Hkey Hvalue] Htail].
+    now rewrite Hkey, (p8_h9_normalize_form_fixed value Hvalue),
+      (p8_h9_normalize_values_fixed tail Htail).
+Qed.
+
+Theorem p8_h9_normalize_exactly_fixed : forall f,
+  p8_h9_normalize_form f = Some f <-> p8_d2_valid_form f = true.
+Proof.
+  split; [apply p8_h9_normalize_form_sound|apply p8_h9_normalize_form_fixed].
+Qed.
+
+Theorem p8_h9_normalize_idempotent : forall f result,
+  p8_h9_normalize_form f = Some result ->
+  p8_h9_normalize_form result = Some result.
+Proof.
+  intros f result H. apply p8_h9_normalize_form_fixed.
+  exact (p8_h9_normalize_form_sound f result H).
+Qed.
+
+Example p8_h9_normalize_nested_non_ascii :
+  p8_h9_normalize_form
+    (P8D2Record
+      (P8D2FieldCons [195; 169; 97]
+        (P8D2Ordered (P8D2Cons (P8D2Atom [122])
+          (P8D2Cons (P8D2Atom [97]) P8D2Nil)))
+        (P8D2FieldCons [195; 169]
+          (P8D2Unordered (P8D2Cons (P8D2Atom [195; 170])
+            (P8D2Cons (P8D2Atom [195; 169]) P8D2Nil))) P8D2FieldNil))) =
+  Some (P8D2Record
+    (P8D2FieldCons [195; 169]
+      (P8D2Unordered (P8D2Cons (P8D2Atom [195; 169])
+        (P8D2Cons (P8D2Atom [195; 170]) P8D2Nil)))
+      (P8D2FieldCons [195; 169; 97]
+        (P8D2Ordered (P8D2Cons (P8D2Atom [122])
+          (P8D2Cons (P8D2Atom [97]) P8D2Nil))) P8D2FieldNil))).
+Proof. vm_compute. reflexivity. Qed.
+
+Example p8_h9_normalize_rejects_duplicate_after_recursion :
+  let a := P8D2Atom [195; 169] in
+  let b := P8D2Atom [195; 170] in
+  let ab := P8D2Unordered (P8D2Cons a (P8D2Cons b P8D2Nil)) in
+  let ba := P8D2Unordered (P8D2Cons b (P8D2Cons a P8D2Nil)) in
+  p8_h9_normalize_form (P8D2Unordered (P8D2Cons ab (P8D2Cons ba P8D2Nil)))
+  = None.
+Proof. vm_compute. reflexivity. Qed.
+
+Example p8_h9_normalize_rejects_malformed_nested_key :
+  p8_h9_normalize_form
+    (P8D2Ordered (P8D2Cons (P8D2Atom [97])
+      (P8D2Cons (P8D2Record (P8D2FieldCons [192; 128]
+        (P8D2Atom []) P8D2FieldNil)) P8D2Nil))) = None.
+Proof. vm_compute. reflexivity. Qed.
+
+Example p8_h9_normalize_rejects_duplicate_keys_with_distinct_values :
+  p8_h9_normalize_form
+    (P8D2Record (P8D2FieldCons [195; 169] (P8D2Atom [97])
+      (P8D2FieldCons [195; 169] (P8D2Atom [98]) P8D2FieldNil))) = None.
+Proof. vm_compute. reflexivity. Qed.
+
+End P8H9RecursiveNormalization.
+
+Print Assumptions p8_h9_insert_strict_permutation.
+Print Assumptions p8_h9_insert_strict_sorted.
+Print Assumptions p8_h9_sort_strict_permutation.
+Print Assumptions p8_h9_sort_strict_sorted.
+Print Assumptions p8_h9_sort_strict_fixed.
+Print Assumptions p8_h9_pack_members_inverse.
+Print Assumptions p8_h9_pack_fields_inverse.
+Print Assumptions p8_h9_pack_members_valid.
+Print Assumptions p8_h9_pack_fields_valid.
+Print Assumptions p8_h9_pack_members_later.
+Print Assumptions p8_h9_pack_fields_later.
+Print Assumptions p8_h9_pack_members_strict.
+Print Assumptions p8_h9_pack_fields_strict.
+Print Assumptions p8_h9_normalize_members_order_sound.
+Print Assumptions p8_h9_normalize_fields_order_sound.
+Print Assumptions p8_h9_normalize_members_order_fixed.
+Print Assumptions p8_h9_normalize_fields_order_fixed.
+Print Assumptions p8_h9_normalizer_members_pack.
+Print Assumptions p8_h9_normalizer_fields_pack.
+Print Assumptions p8_h9_normalize_members_order_permutation.
+Print Assumptions p8_h9_normalize_fields_order_permutation.
+Print Assumptions p8_h9_normalize_form_sound.
+Print Assumptions p8_h9_normalize_children_sound.
+Print Assumptions p8_h9_normalize_values_sound.
+Print Assumptions p8_h9_normalize_form_fixed.
+Print Assumptions p8_h9_normalize_children_fixed.
+Print Assumptions p8_h9_normalize_values_fixed.
+Print Assumptions p8_h9_normalize_exactly_fixed.
+Print Assumptions p8_h9_normalize_idempotent.
+Print Assumptions p8_h9_normalize_nested_non_ascii.
+Print Assumptions p8_h9_normalize_rejects_duplicate_after_recursion.
+Print Assumptions p8_h9_normalize_rejects_malformed_nested_key.
+Print Assumptions p8_h9_normalize_rejects_duplicate_keys_with_distinct_values.
