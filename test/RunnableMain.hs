@@ -100,6 +100,7 @@ main = do
     , test "closed U32 difference of squares retains checked factors and ordered equal roots" closedDifferenceOfSquares
     , test "closed U32 telescoping differences still check each intermediate" closedTelescopingDifferences
     , test "closed U32 cancellation of a shared addend checks both sums before subtraction" closedCommonAddendCancellation
+    , test "closed U32 RHS obeys pre-binding scope even after a zero product operand" closedRhsBindingFrontier
     , test "closed U32 multiplication admits the exact last quotient and refuses the next before repair" closedProductQuotientBoundary
     , test "closed U32 rejects equal-result arithmetic operator substitution in all evidence layers" closedEqualResultOperatorReplay
     , test "closed U32 admits exact additive complements and refuses one-step repaired range failures" closedAdditiveThresholds
@@ -3523,6 +3524,73 @@ closedCommonAddendCancellation = all check supportedCompilerTargets
             && systemsArtifactProgram original == systemsArtifactProgram alternate
             && verifyRunnableSourceProjection file first alternate ==
                  Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+            && case (n1bRaw oneSSA,n1bRaw twoSSA) of
+              (N1BRaw tag graph _ _ [src,_,_,_],
+               N1BRaw otherTag otherGraph otherLLVM otherText [otherSrc,g,m,t]) ->
+                tag == otherTag && src /= otherSrc && graph /= otherGraph
+                  && verifyN1BRaw target file first
+                       (N1BRaw tag otherGraph otherLLVM otherText [src,g,m,t]) ==
+                       Left (RunnableClosedUIntError
+                         (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+              _ -> False
+        _ -> False
+
+
+-- A let RHS is checked in the environment *before* that let is introduced.
+-- A zero left factor does not make a self-reference or forward reference
+-- legal. Conversely, an overflowing left subtree must be refused before
+-- consulting the unbound right operand. Retain the distinct equal roots
+-- and a subsequent alias when the same RHS is repaired to a legal read.
+closedRhsBindingFrontier :: Bool
+closedRhsBindingFrontier = all check supportedCompilerTargets
+  where
+    file = "closed-rhs-binding-frontier.phil"
+    fixture expression = arithSource
+      ("let a=4294967295; let b=4294967295; let c=" <> expression
+        <> "; let d=c; return d;")
+    first = fixture "(a-b)*a"
+    second = fixture "(b-a)*b"
+    expectedSSA lhs rhs factor =
+      [ "define i32 @main() {", "entry:"
+      , "  %n1b0 = add i32 0, 4294967295"
+      , "  %n1b1 = add i32 0, 4294967295"
+      , "  %n1b2 = sub i32 " <> lhs <> ", " <> rhs
+      , "  %n1b3 = mul i32 %n1b2, " <> factor
+      , "  ret i32 %n1b3", "}" ]
+    overflow = ClosedUIntOperation "s2:rLG"
+      (UIntExtent 19 22 73 76 73 76) (UIntExtent 20 21 74 75 74 75)
+      ClosedUIntAdd 4294967295 1 4294967296
+      (ClosedUIntResultOutOfRange 32 4294967296)
+    negative =
+      [ (fixture "(a-b)*c",ClosedUIntUnbound "s2:rR" "c")
+      , (fixture "(a-b)*d",ClosedUIntUnbound "s2:rR" "d")
+      , (fixture "(c-a)*b",ClosedUIntUnbound "s2:rLGL" "c")
+      , (fixture "(a+1)*c",overflow)
+      , (fixture "c*(a+1)",ClosedUIntUnbound "s2:rL" "c")
+      , (fixture "d*(a+1)",ClosedUIntUnbound "s2:rL" "d") ]
+    check target =
+      case (compileRunnableForTarget target file first,compileN1BForTarget target file first,
+            compileRunnableForTarget target file second,compileN1BForTarget target file second) of
+        (Right one,Right oneSSA,Right two,Right twoSSA) ->
+          let original = runnableSystemsArtifact one
+              alternate = runnableSystemsArtifact two
+              rejects (source,detail) =
+                let expected = RunnableClosedUIntError detail
+                in compileRunnableForTarget target file source == Left expected
+                  && verifyRunnableSourceProjection file source original == Left expected
+                  && compileN1BForTarget target file source == Left expected
+                  && verifyN1BRaw target file source (n1bRaw oneSSA) == Left expected
+          in all (arithResult 0) [one,two]
+            && systemsArtifactProgram original == systemsArtifactProgram alternate
+            && verifyRunnableSourceProjection file first original == Right ()
+            && verifyRunnableSourceProjection file second alternate == Right ()
+            && verifyRunnableSourceProjection file first alternate ==
+                 Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+            && drop 2 (Text.lines (n1bLLVMText oneSSA)) == expectedSSA "%n1b0" "%n1b1" "%n1b0"
+            && drop 2 (Text.lines (n1bLLVMText twoSSA)) == expectedSSA "%n1b1" "%n1b0" "%n1b1"
+            && verifyN1BRaw target file first (n1bRaw oneSSA) == Right oneSSA
+            && verifyN1BRaw target file second (n1bRaw twoSSA) == Right twoSSA
+            && all rejects negative
             && case (n1bRaw oneSSA,n1bRaw twoSSA) of
               (N1BRaw tag graph _ _ [src,_,_,_],
                N1BRaw otherTag otherGraph otherLLVM otherText [otherSrc,g,m,t]) ->
