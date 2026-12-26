@@ -1949,3 +1949,208 @@ Print Assumptions p8_h9_normalize_record_permutation_retains_value_attachment.
 Print Assumptions p8_h9_normalize_permuted_children_still_reject_duplicate.
 
 End P8H9NormalizationPermutation.
+
+Section P8H9NormalizationEquivalence.
+
+(* The allowed rearrangements preserve atom bytes, ordered positions and
+   the association between each record key and its value. *)
+Inductive p8_h9_rearranged : P8D2Form -> P8D2Form -> Prop :=
+| p8_h9_rearranged_atom : forall bytes,
+    p8_h9_rearranged (P8D2Atom bytes) (P8D2Atom bytes)
+| p8_h9_rearranged_ordered : forall xs ys,
+    p8_h9_rearranged_children xs ys ->
+    p8_h9_rearranged (P8D2Ordered xs) (P8D2Ordered ys)
+| p8_h9_rearranged_unordered_children : forall xs ys,
+    p8_h9_rearranged_children xs ys ->
+    p8_h9_rearranged (P8D2Unordered xs) (P8D2Unordered ys)
+| p8_h9_rearranged_unordered_permutation : forall xs ys,
+    Permutation (p8_h9_normalizer_members xs) (p8_h9_normalizer_members ys) ->
+    p8_h9_rearranged (P8D2Unordered xs) (P8D2Unordered ys)
+| p8_h9_rearranged_record_values : forall xs ys,
+    p8_h9_rearranged_values xs ys ->
+    p8_h9_rearranged (P8D2Record xs) (P8D2Record ys)
+| p8_h9_rearranged_record_permutation : forall xs ys,
+    Permutation (p8_h9_normalizer_fields xs) (p8_h9_normalizer_fields ys) ->
+    p8_h9_rearranged (P8D2Record xs) (P8D2Record ys)
+| p8_h9_rearranged_sym : forall left right,
+    p8_h9_rearranged left right -> p8_h9_rearranged right left
+| p8_h9_rearranged_trans : forall left middle right,
+    p8_h9_rearranged left middle -> p8_h9_rearranged middle right ->
+    p8_h9_rearranged left right
+with p8_h9_rearranged_children : P8D2Forms -> P8D2Forms -> Prop :=
+| p8_h9_rearranged_nil : p8_h9_rearranged_children P8D2Nil P8D2Nil
+| p8_h9_rearranged_cons : forall x y xs ys,
+    p8_h9_rearranged x y -> p8_h9_rearranged_children xs ys ->
+    p8_h9_rearranged_children (P8D2Cons x xs) (P8D2Cons y ys)
+with p8_h9_rearranged_values : P8D2Fields -> P8D2Fields -> Prop :=
+| p8_h9_rearranged_field_nil :
+    p8_h9_rearranged_values P8D2FieldNil P8D2FieldNil
+| p8_h9_rearranged_field_cons : forall key x y xs ys,
+    p8_h9_rearranged x y -> p8_h9_rearranged_values xs ys ->
+    p8_h9_rearranged_values (P8D2FieldCons key x xs) (P8D2FieldCons key y ys).
+
+Scheme p8_h9_rearranged_induction := Induction for p8_h9_rearranged Sort Prop
+with p8_h9_rearranged_children_induction :=
+  Induction for p8_h9_rearranged_children Sort Prop
+with p8_h9_rearranged_values_induction :=
+  Induction for p8_h9_rearranged_values Sort Prop.
+Combined Scheme p8_h9_rearranged_mutual_induction from
+  p8_h9_rearranged_induction, p8_h9_rearranged_children_induction,
+  p8_h9_rearranged_values_induction.
+
+Local Lemma p8_h9_normalize_rearranged_mutual :
+  (forall left right, p8_h9_rearranged left right ->
+    p8_h9_normalize_form left = p8_h9_normalize_form right) /\
+  (forall xs ys, p8_h9_rearranged_children xs ys ->
+    p8_h9_normalize_children xs = p8_h9_normalize_children ys) /\
+  (forall xs ys, p8_h9_rearranged_values xs ys ->
+    p8_h9_normalize_values xs = p8_h9_normalize_values ys).
+Proof.
+  apply p8_h9_rearranged_mutual_induction.
+  - reflexivity.
+  - intros xs ys _ IH. cbn. now rewrite IH.
+  - intros xs ys _ IH. cbn. now rewrite IH.
+  - apply p8_h9_normalize_unordered_permutation_agrees.
+  - intros xs ys _ IH. cbn. now rewrite IH.
+  - apply p8_h9_normalize_record_permutation_agrees.
+  - intros left right _ IH. symmetry. exact IH.
+  - intros left middle right _ First _ Second. exact (eq_trans First Second).
+  - reflexivity.
+  - intros x y xs ys _ Head _ Tail. cbn. now rewrite Head, Tail.
+  - reflexivity.
+  - intros key x y xs ys _ Head _ Tail. cbn. now rewrite Head, Tail.
+Qed.
+
+Theorem p8_h9_normalize_rearranged : forall left right,
+  p8_h9_rearranged left right ->
+  p8_h9_normalize_form left = p8_h9_normalize_form right.
+Proof. exact (proj1 p8_h9_normalize_rearranged_mutual). Qed.
+
+Local Lemma p8_h9_normalize_members_order_rearranges : forall xs ys,
+  p8_h9_normalize_members_order xs = Some ys ->
+  Permutation (p8_h9_normalizer_members xs) (p8_h9_normalizer_members ys).
+Proof.
+  intros xs ys H. unfold p8_h9_normalize_members_order in H.
+  destruct (p8_h9_sort_strict p8_d2_compare_form (p8_h9_normalizer_members xs))
+    as [sorted|] eqn:Sort; try discriminate.
+  inversion H; subst ys. rewrite p8_h9_normalizer_members_pack.
+  now apply p8_h9_sort_strict_permutation in Sort.
+Qed.
+
+Local Lemma p8_h9_normalize_fields_order_rearranges : forall xs ys,
+  p8_h9_normalize_fields_order xs = Some ys ->
+  Permutation (p8_h9_normalizer_fields xs) (p8_h9_normalizer_fields ys).
+Proof.
+  intros xs ys H. unfold p8_h9_normalize_fields_order in H.
+  destruct (p8_h9_sort_strict p8_h9_compare_entry_keys (p8_h9_normalizer_fields xs))
+    as [sorted|] eqn:Sort; try discriminate.
+  inversion H; subst ys. rewrite p8_h9_normalizer_fields_pack.
+  now apply p8_h9_sort_strict_permutation in Sort.
+Qed.
+
+Local Fixpoint p8_h9_normalize_form_rearranges (f : P8D2Form) {struct f} :
+  forall result, p8_h9_normalize_form f = Some result ->
+    p8_h9_rearranged f result
+with p8_h9_normalize_children_rearranges (xs : P8D2Forms) {struct xs} :
+  forall result, p8_h9_normalize_children xs = Some result ->
+    p8_h9_rearranged_children xs result
+with p8_h9_normalize_values_rearranges (xs : P8D2Fields) {struct xs} :
+  forall result, p8_h9_normalize_values xs = Some result ->
+    p8_h9_rearranged_values xs result.
+Proof.
+  - destruct f as [bytes|xs|xs|xs]; intros result H; cbn in H.
+    + destruct (p8_d2_text_valid bytes); [|discriminate].
+      inversion H. apply p8_h9_rearranged_atom.
+    + destruct (p8_h9_normalize_children xs) as [children|] eqn:Children;
+        [|discriminate].
+      inversion H; subst result. apply p8_h9_rearranged_ordered.
+      now apply p8_h9_normalize_children_rearranges.
+    + destruct (p8_h9_normalize_children xs) as [children|] eqn:Children;
+        [|discriminate].
+      destruct (p8_h9_normalize_members_order children) as [sorted|] eqn:Sort;
+        [|discriminate].
+      inversion H; subst result.
+      apply p8_h9_rearranged_trans with (middle := P8D2Unordered children).
+      * apply p8_h9_rearranged_unordered_children.
+        now apply p8_h9_normalize_children_rearranges.
+      * apply p8_h9_rearranged_unordered_permutation.
+        now apply p8_h9_normalize_members_order_rearranges.
+    + destruct (p8_h9_normalize_values xs) as [entries|] eqn:Entries;
+        [|discriminate].
+      destruct (p8_h9_normalize_fields_order entries) as [sorted|] eqn:Sort;
+        [|discriminate].
+      inversion H; subst result.
+      apply p8_h9_rearranged_trans with (middle := P8D2Record entries).
+      * apply p8_h9_rearranged_record_values.
+        now apply p8_h9_normalize_values_rearranges.
+      * apply p8_h9_rearranged_record_permutation.
+        now apply p8_h9_normalize_fields_order_rearranges.
+  - destruct xs as [|x tail]; intros result H; cbn in H.
+    + inversion H. apply p8_h9_rearranged_nil.
+    + destruct (p8_h9_normalize_form x) as [y|] eqn:Head; [|discriminate].
+      destruct (p8_h9_normalize_children tail) as [ys|] eqn:Tail;
+        [|discriminate].
+      inversion H; subst result. apply p8_h9_rearranged_cons.
+      * now apply p8_h9_normalize_form_rearranges.
+      * now apply p8_h9_normalize_children_rearranges.
+  - destruct xs as [|key x tail]; intros result H; cbn in H.
+    + inversion H. apply p8_h9_rearranged_field_nil.
+    + destruct (p8_d2_text_valid key); [|discriminate].
+      destruct (p8_h9_normalize_form x) as [y|] eqn:Head; [|discriminate].
+      destruct (p8_h9_normalize_values tail) as [ys|] eqn:Tail;
+        [|discriminate].
+      inversion H; subst result. apply p8_h9_rearranged_field_cons.
+      * now apply p8_h9_normalize_form_rearranges.
+      * now apply p8_h9_normalize_values_rearranges.
+Qed.
+
+(* On a successful input, its normal result is a complete invariant. *)
+Theorem p8_h9_normalize_result_iff_rearranged : forall left right result,
+  p8_h9_normalize_form left = Some result ->
+  (p8_h9_normalize_form right = Some result <-> p8_h9_rearranged left right).
+Proof.
+  intros left right result Left. split.
+  - intro Right. apply p8_h9_rearranged_trans with (middle := result).
+    + now apply p8_h9_normalize_form_rearranges.
+    + apply p8_h9_rearranged_sym. now apply p8_h9_normalize_form_rearranges.
+  - intro Related. now rewrite <- (p8_h9_normalize_rearranged _ _ Related).
+Qed.
+
+Example p8_h9_normalize_rearranged_nested_record :
+  let a := P8D2Atom [195; 169] in
+  let b := P8D2Atom [195; 169; 0] in
+  let left := P8D2Unordered (P8D2Cons b (P8D2Cons a P8D2Nil)) in
+  let right := P8D2Unordered (P8D2Cons a (P8D2Cons b P8D2Nil)) in
+  let wrap x := P8D2Ordered
+    (P8D2Cons (P8D2Record (P8D2FieldCons [195; 169] x P8D2FieldNil)) P8D2Nil) in
+  p8_h9_rearranged (wrap left) (wrap right).
+Proof.
+  cbn. apply p8_h9_rearranged_ordered, p8_h9_rearranged_cons.
+  - apply p8_h9_rearranged_record_values, p8_h9_rearranged_field_cons.
+    + apply p8_h9_rearranged_unordered_permutation. cbn. apply perm_swap.
+    + apply p8_h9_rearranged_field_nil.
+  - apply p8_h9_rearranged_nil.
+Qed.
+
+Example p8_h9_normalize_ordered_positions_cannot_be_rearranged :
+  let a := P8D2Atom [195; 169] in
+  let b := P8D2Atom [195; 169; 0] in
+  ~ p8_h9_rearranged (P8D2Ordered (P8D2Cons a (P8D2Cons b P8D2Nil)))
+    (P8D2Ordered (P8D2Cons b (P8D2Cons a P8D2Nil))).
+Proof.
+  cbn. intro Related. apply p8_h9_normalize_rearranged in Related.
+  vm_compute in Related. discriminate.
+Qed.
+
+Print Assumptions p8_h9_normalize_rearranged_mutual.
+Print Assumptions p8_h9_normalize_rearranged.
+Print Assumptions p8_h9_normalize_members_order_rearranges.
+Print Assumptions p8_h9_normalize_fields_order_rearranges.
+Print Assumptions p8_h9_normalize_form_rearranges.
+Print Assumptions p8_h9_normalize_children_rearranges.
+Print Assumptions p8_h9_normalize_values_rearranges.
+Print Assumptions p8_h9_normalize_result_iff_rearranged.
+Print Assumptions p8_h9_normalize_rearranged_nested_record.
+Print Assumptions p8_h9_normalize_ordered_positions_cannot_be_rearranged.
+
+End P8H9NormalizationEquivalence.
