@@ -66,3 +66,5 @@ proof/Phil/Surface/ClosedU32RepairEvents.v
 proof/Phil/Surface/ClosedU32SkippedEdit.v
 proof/Phil/Surface/ClosedU32DuplicateBinder.v
 proof/Phil/Surface/ClosedU32DuplicateRepair.v
+proof/Phil/Surface/ClosedU32Distributivity.v
+proof/Phil/Surface/ClosedU32SubtractionReassociation.v
