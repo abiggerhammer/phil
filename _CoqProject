@@ -63,3 +63,4 @@ proof/Phil/Surface/ClosedU32RefusalFocus.v
 proof/Phil/Surface/ClosedU32RefusalReplacement.v
 proof/Phil/Surface/ClosedU32RepairOrder.v
 proof/Phil/Surface/ClosedU32RepairEvents.v
+proof/Phil/Surface/ClosedU32SkippedEdit.v
