@@ -101,6 +101,7 @@ main = do
     , test "closed U32 identity arithmetic creates a distinct definition rather than an alias" closedIdentityArithmeticDefinitions
     , test "closed U32 literal return remains a distinct definition after unused maximum arithmetic" closedLiteralReturnAfterArithmetic
     , test "closed U32 retains both repeated maximum products and their exact refusal sites" closedRepeatedProductOccurrences
+    , test "closed U32 preserves checked intermediates across distributive arithmetic" closedDistributiveIntermediates
     , test "closed U32 parse guidance preserves accepted syntax and typed refusals" closedParseGuidance
     , test "closed U32 rejects unsupported headers and multiple components" closedHeaderRefusals
     , test "same-result legacy and arithmetic artifacts cannot cross the source route gate" closedSwapRefusals
@@ -2631,3 +2632,109 @@ closedRepeatedProductOccurrences = all check supportedCompilerTargets
                [(first,oneSSA),(swapped,twoSSA),(shared,threeSSA)]
           && all replay [twoSSA,threeSSA] && all refusal badCases
       _ -> False
+
+-- Distributivity holds for unbounded integers, but is not a valid general
+-- transformation of checked U32 expressions. Both products in the
+-- distributed form fit at the exact boundary, and replacing one equal-
+-- valued factor by another must still change its use and SSA register.
+-- Increasing both minuends by one leaves the factored result unchanged
+-- but makes the first distributed multiplication fail before subtraction.
+closedDistributiveIntermediates :: Bool
+closedDistributiveIntermediates = all check supportedCompilerTargets
+  where
+    file = "closed-distributive-intermediates.phil"
+    fixture above expression = arithSource
+      ("let a=" <> (if above then "65538" else "65537")
+        <> "; let b=" <> (if above then "65537" else "65536")
+        <> "; let c=65535; let d=65535; return " <> expression <> ";")
+    distributed = fixture False "a*c-b*d"
+    exchanged = fixture False "a*d-b*c"
+    factored = fixture False "(a-b)*c"
+    factoredAbove = fixture True "(a-b)*c"
+    expectedSSA above instructions =
+      [ "define i32 @main() {", "entry:"
+      , "  %n1b0 = add i32 0, " <> (if above then "65538" else "65537")
+      , "  %n1b1 = add i32 0, " <> (if above then "65537" else "65536")
+      , "  %n1b2 = add i32 0, 65535"
+      , "  %n1b3 = add i32 0, 65535"
+      ] ++ instructions ++ ["}"]
+    distribution lhs rhs =
+      [ "  %n1b4 = mul i32 %n1b0, " <> lhs
+      , "  %n1b5 = mul i32 %n1b1, " <> rhs
+      , "  %n1b6 = sub i32 %n1b4, %n1b5"
+      , "  ret i32 %n1b6" ]
+    factorization =
+      [ "  %n1b4 = sub i32 %n1b0, %n1b1"
+      , "  %n1b5 = mul i32 %n1b4, %n1b2"
+      , "  ret i32 %n1b5" ]
+    rows = stageTraceRelation . systemsArtifactStageContract
+    factorUse index identity extent name binder rhs = testRow index ("N",
+      [identity,extent,name,binder,rhs,"source.value." <> name,"32","65535"])
+    leftC = factorUse 11 "s4:rLR" "28,29,91,92,91,92" "c" "b2:16" "s2:r"
+    leftD = factorUse 11 "s4:rLR" "28,29,91,92,91,92" "d" "b3:21" "s3:r"
+    rightD = factorUse 14 "s4:rRR" "32,33,95,96,95,96" "d" "b3:21" "s3:r"
+    rightC = factorUse 14 "s4:rRR" "32,33,95,96,95,96" "c" "b2:16" "s2:r"
+    selected artifact = [row | (i,row) <- zip [0 :: Int ..] (rows artifact), i `elem` [11,14]]
+    replace l r = rebindStage (\stage -> stage
+      {stageTraceRelation = zipWith (\i row -> case i of
+        11 -> l
+        14 -> r
+        _ -> row) [0 :: Int ..] (stageTraceRelation stage)})
+    projectionRefusal = Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+    ssaRefusal = Left (RunnableClosedUIntError
+      (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+    range i j start end = UIntExtent i j start end start end
+    operation identity extent opExtent op lhs rhs result = RunnableClosedUIntError
+      (ClosedUIntOperation identity extent opExtent op lhs rhs result
+        (ClosedUIntResultOutOfRange 32 result))
+    negativeCases =
+      [ (fixture True "a*c-b*d", operation "s4:rL"
+          (range 26 29 89 92) (range 27 28 90 91)
+          ClosedUIntMultiply 65538 65535 4295032830)
+      , (fixture True "b*d-a*c", operation "s4:rR"
+          (range 30 33 93 96) (range 31 32 94 95)
+          ClosedUIntMultiply 65538 65535 4295032830)
+      , (fixture False "b*d-a*c", operation "s4:r"
+          (range 26 33 89 96) (range 29 30 92 93)
+          ClosedUIntSubtract 4294901760 4294967295 (-65535)) ]
+    check target =
+      case (compileRunnableForTarget target file distributed,
+            compileRunnableForTarget target file exchanged,
+            compileN1BForTarget target file distributed,
+            compileN1BForTarget target file exchanged) of
+        (Right one,Right two,Right oneSSA,Right twoSSA) ->
+          let original = runnableSystemsArtifact one
+              alternate = runnableSystemsArtifact two
+              refuses (source,expected) =
+                compileRunnableForTarget target file source == Left expected
+                  && verifyRunnableSourceProjection file source original == Left expected
+                  && compileN1BForTarget target file source == Left expected
+                  && verifyN1BRaw target file source (n1bRaw oneSSA) == Left expected
+              factorCase (source,above) = case
+                (compileRunnableForTarget target file source,compileN1BForTarget target file source) of
+                  (Right runnable,Right ssa) -> arithResult 65535 runnable
+                    && verifyRunnableSourceProjection file source (runnableSystemsArtifact runnable) == Right ()
+                    && drop 2 (Text.lines (n1bLLVMText ssa)) == expectedSSA above factorization
+                    && verifyN1BRaw target file source (n1bRaw ssa) == Right ssa
+                  _ -> False
+          in all (arithResult 65535) [one,two]
+            && systemsArtifactProgram original == systemsArtifactProgram alternate
+            && selected original == [leftC,rightD] && selected alternate == [leftD,rightC]
+            && verifyRunnableSourceProjection file distributed original == Right ()
+            && verifyRunnableSourceProjection file exchanged alternate == Right ()
+            && all (\bad -> verifyRunnableSourceProjection file distributed bad == projectionRefusal)
+                 [replace leftD rightD original,replace leftC rightC original,replace leftD rightC original]
+            && drop 2 (Text.lines (n1bLLVMText oneSSA)) == expectedSSA False (distribution "%n1b2" "%n1b3")
+            && drop 2 (Text.lines (n1bLLVMText twoSSA)) == expectedSSA False (distribution "%n1b3" "%n1b2")
+            && verifyN1BRaw target file distributed (n1bRaw oneSSA) == Right oneSSA
+            && verifyN1BRaw target file exchanged (n1bRaw twoSSA) == Right twoSSA
+            && all factorCase [(factored,False),(factoredAbove,True)]
+            && all refuses negativeCases
+            && case (n1bRaw oneSSA,n1bRaw twoSSA) of
+              (N1BRaw tag graph _ _ [src,_,_,_],
+               N1BRaw otherTag otherGraph otherLLVM otherText [otherSrc,g,m,t]) ->
+                tag == otherTag && src /= otherSrc && graph /= otherGraph
+                  && verifyN1BRaw target file distributed
+                       (N1BRaw tag otherGraph otherLLVM otherText [src,g,m,t]) == ssaRefusal
+              _ -> False
+        _ -> False
