@@ -2,13 +2,15 @@ name: Phil local CI pilot
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
 
 jobs:
   build-and-test:
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: phil-lurch
     timeout-minutes: 60
     env:
@@ -287,7 +289,7 @@ jobs:
         run: bash scripts/ci/phase0-llvm-runtime-smoke.sh
 
   proof-and-certify:
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: phil-lurch
     timeout-minutes: 60
     env:
@@ -498,3 +500,219 @@ jobs:
           sha256sum recognized-record-certificates/PHIL-LLVM-RUNTIME-SYM-001.rocq.cert
           cat recognized-record-certificates/PHIL-LLVM-CERT-002.cert
           sha256sum recognized-record-certificates/PHIL-LLVM-CERT-002.cert
+
+  data-conformance:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: phil-lurch
+    timeout-minutes: 60
+    env:
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
+    defaults:
+      run:
+        shell: bash
+        working-directory: phil
+    steps:
+      - name: Check out exact main push commit
+        working-directory: .
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REPOSITORY" = abiggerhammer/phil
+          test "$GITHUB_REF" = refs/heads/main
+          git init --quiet phil
+          git -C phil fetch --depth 1 --no-tags \
+            https://github.com/abiggerhammer/phil.git "$GITHUB_SHA"
+          git -C phil checkout --detach FETCH_HEAD
+          test "$(git -C phil rev-parse HEAD)" = "$GITHUB_SHA"
+          git -C phil log -1 --format='Phil source: %H %s'
+
+      - name: Set up cached Haskell toolchain
+        run: |
+          set -euo pipefail
+          tool=/opt/phil-toolchain
+          export PATH="$tool/ghc/bin:$tool/bin:$PATH"
+          test "$(ghc --numeric-version)" = 9.6.7
+          test "$(cabal --numeric-version)" = 3.18.1.0
+          df -h "$RUNNER_TEMP" .
+          cache="$RUNNER_TEMP/phil-cabal"
+          tmp="$RUNNER_TEMP/phil-tmp"
+          mkdir -p "$cache/packages" "$cache/store" "$cache/logs" "$tmp"
+          cp -a --no-preserve=ownership "$tool/hackage/." "$cache/packages/"
+          chmod -R u+rwX "$cache/packages"
+          cat > "$cache/config" <<EOF
+          repository hackage.haskell.org
+            url: https://hackage.haskell.org/
+            secure: True
+          remote-repo-cache: $cache/packages
+          store-dir: $cache/store
+          logs-dir: $cache/logs
+          EOF
+          # The production CI project currently selects a differently named
+          # online mirror on Linux. Use the already populated secure cache
+          # in this disposable checkout instead. Preserve the package set
+          # and the actual lint project options.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("cabal.project")
+          s = p.read_text()
+          workaround = (
+              "repository phil-ci-hackage-direct\n"
+              "  url: https://hackage.haskell.org/\n"
+              "  secure: False\n\n"
+              "active-repositories: hackage.haskell.org\n\n"
+              "if os(linux) && impl(ghc == 9.6.7)\n"
+              "  active-repositories: phil-ci-hackage-direct"
+          )
+          if "phil-ci-hackage-direct" in s:
+              assert s.count(workaround) == 1, "Phil changed the CI repository workaround; adjust offline configuration"
+              s = s.replace(workaround, "active-repositories: hackage.haskell.org")
+          elif "active-repositories:" not in s:
+              s += "\nactive-repositories: hackage.haskell.org\n"
+          p.write_text(s.rstrip() + "\nwith-compiler: /opt/phil-toolchain/ghc/bin/ghc\n")
+          p = Path("cabal.project.ci")
+          p.write_text(p.read_text().rstrip()
+                       + "\nactive-repositories: hackage.haskell.org\n"
+                       + "with-compiler: /opt/phil-toolchain/ghc/bin/ghc\n")
+          PY
+          cp "$tool/phil.project.freeze" cabal.project.freeze
+          cp "$tool/phil.project.freeze" cabal.project.ci.freeze
+          {
+            printf 'CABAL_DIR=%s\n' "$cache"
+            printf 'CABAL_CONFIG=%s\n' "$cache/config"
+            printf 'TMPDIR=%s\n' "$tmp"
+            printf 'GHC_ENVIRONMENT=-\n'
+          } >> "$GITHUB_ENV"
+          printf '%s\n' "$tool/ghc/bin" "$tool/bin" >> "$GITHUB_PATH"
+          echo "Using preinstalled GHC and offline Hackage cache."
+          ghc --version
+          cabal --version
+
+      - name: Build ordinary regression substrate
+        run: cabal --config-file="$CABAL_CONFIG" build all --enable-tests --no-offline -j8
+      - name: DATA-001 unrestricted record mode conformance
+        run: cabal exec -- runghc -Wall -Werror -isrc test/Phase1DataModeMain.hs
+      - name: DATA-002 linear record construction conformance
+        run: cabal exec -- runghc -Wall -Werror -isrc test/Phase1LinearRecordConstructionMain.hs
+      - name: DATA-003 duplicate restricted field conformance
+        run: cabal exec -- runghc -Wall -Werror -isrc test/Phase1DuplicateRestrictedFieldMain.hs
+      - name: DATA-004 consuming record destruction conformance
+        run: cabal exec -- runghc -Wall -Werror -isrc test/Phase1ConsumingRecordDestructionMain.hs
+      - name: DATA-005 missing linear field disposition conformance
+        run: cabal exec -- runghc -Wall -Werror -isrc test/Phase1MissingLinearFieldDispositionMain.hs
+      - name: DATA-006 borrowed restricted aggregate inspection conformance
+        run: cabal exec -- runghc -Wall -Werror -isrc test/Phase1BorrowedAggregateInspectionMain.hs
+      - name: DATA-007 conservative sum mode conformance
+        run: cabal exec -- runghc -Wall -Werror -isrc test/Phase1ConservativeSumModeMain.hs
+      - name: DATA-004/007 consuming sum payload restoration conformance
+        run: cabal exec -- runghc -Wall -Werror -isrc test/Phase1ConsumingSumMatchMain.hs
+      - name: DATA-008 continuing sum arm linear leak conformance
+        run: cabal exec -- runghc -Wall -Werror -isrc test/Phase1SumArmLinearLeakMain.hs
+      - name: DATA-009 generic mode propagation conformance
+        run: cabal exec -- runghc -Wall -Werror -isrc test/Phase1GenericModePropagationMain.hs
+      - name: DATA-010 nominal identity and transparent alias conformance
+        run: cabal exec -- runghc -Wall -Werror -isrc test/Phase1DataIdentityMain.hs
+      - name: DATA-011 explicit operation contract conformance
+        run: cabal exec -- runghc -Wall -Werror -isrc test/Phase1DataOperationContractMain.hs
+      - name: DATA-013 explicit branch-dependent resource sum conformance
+        run: cabal exec -- runghc -Wall -Werror -isrc test/Phase1ExplicitBranchResourceSumMain.hs
+      - name: DATA-014 explicit nominal mode strengthening conformance
+        run: cabal exec -- runghc -Wall -Werror -isrc test/Phase1NominalModeStrengtheningMain.hs
+      - name: DATA-015 finite product resource conformance
+        run: cabal exec -- runghc -Wall -Werror -isrc test/Phase1FiniteProductMain.hs
+      - name: DATA-016 legal affine omission conformance
+        run: cabal exec -- runghc -Wall -Werror -isrc test/Phase1AffineOmissionMain.hs
+
+  exec-008-arithmetic-composition:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: phil-lurch
+    timeout-minutes: 60
+    env:
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
+    defaults:
+      run:
+        shell: bash
+        working-directory: phil
+    steps:
+      - name: Check out exact main push commit
+        working-directory: .
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REPOSITORY" = abiggerhammer/phil
+          test "$GITHUB_REF" = refs/heads/main
+          git init --quiet phil
+          git -C phil fetch --depth 1 --no-tags \
+            https://github.com/abiggerhammer/phil.git "$GITHUB_SHA"
+          git -C phil checkout --detach FETCH_HEAD
+          test "$(git -C phil rev-parse HEAD)" = "$GITHUB_SHA"
+          git -C phil log -1 --format='Phil source: %H %s'
+
+      - name: Set up cached Haskell toolchain
+        run: |
+          set -euo pipefail
+          tool=/opt/phil-toolchain
+          export PATH="$tool/ghc/bin:$tool/bin:$PATH"
+          test "$(ghc --numeric-version)" = 9.6.7
+          test "$(cabal --numeric-version)" = 3.18.1.0
+          df -h "$RUNNER_TEMP" .
+          cache="$RUNNER_TEMP/phil-cabal"
+          tmp="$RUNNER_TEMP/phil-tmp"
+          mkdir -p "$cache/packages" "$cache/store" "$cache/logs" "$tmp"
+          cp -a --no-preserve=ownership "$tool/hackage/." "$cache/packages/"
+          chmod -R u+rwX "$cache/packages"
+          cat > "$cache/config" <<EOF
+          repository hackage.haskell.org
+            url: https://hackage.haskell.org/
+            secure: True
+          remote-repo-cache: $cache/packages
+          store-dir: $cache/store
+          logs-dir: $cache/logs
+          EOF
+          # The production CI project currently selects a differently named
+          # online mirror on Linux. Use the already populated secure cache
+          # in this disposable checkout instead. Preserve the package set
+          # and the actual lint project options.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("cabal.project")
+          s = p.read_text()
+          workaround = (
+              "repository phil-ci-hackage-direct\n"
+              "  url: https://hackage.haskell.org/\n"
+              "  secure: False\n\n"
+              "active-repositories: hackage.haskell.org\n\n"
+              "if os(linux) && impl(ghc == 9.6.7)\n"
+              "  active-repositories: phil-ci-hackage-direct"
+          )
+          if "phil-ci-hackage-direct" in s:
+              assert s.count(workaround) == 1, "Phil changed the CI repository workaround; adjust offline configuration"
+              s = s.replace(workaround, "active-repositories: hackage.haskell.org")
+          elif "active-repositories:" not in s:
+              s += "\nactive-repositories: hackage.haskell.org\n"
+          p.write_text(s.rstrip() + "\nwith-compiler: /opt/phil-toolchain/ghc/bin/ghc\n")
+          p = Path("cabal.project.ci")
+          p.write_text(p.read_text().rstrip()
+                       + "\nactive-repositories: hackage.haskell.org\n"
+                       + "with-compiler: /opt/phil-toolchain/ghc/bin/ghc\n")
+          PY
+          cp "$tool/phil.project.freeze" cabal.project.freeze
+          cp "$tool/phil.project.freeze" cabal.project.ci.freeze
+          {
+            printf 'CABAL_DIR=%s\n' "$cache"
+            printf 'CABAL_CONFIG=%s\n' "$cache/config"
+            printf 'TMPDIR=%s\n' "$tmp"
+            printf 'GHC_ENVIRONMENT=-\n'
+          } >> "$GITHUB_ENV"
+          printf '%s\n' "$tool/ghc/bin" "$tool/bin" >> "$GITHUB_PATH"
+          echo "Using preinstalled GHC and offline Hackage cache."
+          ghc --version
+          cabal --version
+
+      - name: Build ordinary regression substrate
+        run: cabal --config-file="$CABAL_CONFIG" build all --enable-tests --no-offline -j8
+      - name: Typecheck EXEC-008 Grammar-v1 composition under -Werror
+        run: cabal exec -- ghc -isrc -Wall -Werror -fno-code test/Phase1ExecutionUIntArithmeticCompositionMain.hs
+      - name: EXEC-008 exact arithmetic and branch-obligation composition
+        run: cabal exec -- runghc -isrc test/Phase1ExecutionUIntArithmeticCompositionMain.hs
