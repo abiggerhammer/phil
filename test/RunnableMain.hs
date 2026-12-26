@@ -96,6 +96,7 @@ main = do
     , test "closed U32 factorization checks the sum even when its factor is zero" closedAdditiveFactorizationBoundary
     , test "closed U32 checked multiplication association preserves the reached product boundary" closedMultiplicationAssociationBoundary
     , test "closed U32 mixed additive regrouping distinguishes both intermediate range boundaries" closedMixedAdditiveRegrouping
+    , test "closed U32 zero-factor subtraction distinguishes distribution from checked factorization" closedZeroFactorSubtraction
     , test "closed U32 multiplication admits the exact last quotient and refuses the next before repair" closedProductQuotientBoundary
     , test "closed U32 rejects equal-result arithmetic operator substitution in all evidence layers" closedEqualResultOperatorReplay
     , test "closed U32 admits exact additive complements and refuses one-step repaired range failures" closedAdditiveThresholds
@@ -3167,6 +3168,92 @@ closedMixedAdditiveRegrouping = all check supportedCompilerTargets
                   && compileN1BForTarget target file source == Left expected
                   && verifyN1BRaw target file source (n1bRaw oneSSA) == Left expected
           in all (accepts target) good && all rejects negative
+            && systemsArtifactProgram original == systemsArtifactProgram alternate
+            && verifyRunnableSourceProjection file first alternate ==
+                 Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+            && case (n1bRaw oneSSA,n1bRaw twoSSA) of
+              (N1BRaw tag graph _ _ [src,_,_,_],
+               N1BRaw otherTag otherGraph otherLLVM otherText [otherSrc,g,m,t]) ->
+                tag == otherTag && src /= otherSrc && graph /= otherGraph
+                  && verifyN1BRaw target file first
+                       (N1BRaw tag otherGraph otherLLVM otherText [src,g,m,t]) ==
+                       Left (RunnableClosedUIntError
+                         (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+              _ -> False
+        _ -> False
+
+
+-- Distribution over subtraction need not preserve definedness: when the
+-- factor is zero, both products are valid even if the difference of the
+-- original operands is negative. Factoring may introduce that underflow;
+-- a nonzero factor also moves the refusal to the outer subtraction.
+-- At equality retain the two distinct high-bit roots in source and SSA.
+closedZeroFactorSubtraction :: Bool
+closedZeroFactorSubtraction = all check supportedCompilerTargets
+  where
+    file = "closed-zero-factor-subtraction.phil"
+    lower = "2147483647"
+    upper = "2147483648"
+    fixture z a expression = arithSource
+      ("let z=" <> z <> "; let a=" <> a
+        <> "; let b=2147483648; return " <> expression <> ";")
+    first = fixture "0" upper "z*a-z*b"
+    second = fixture "0" upper "z*b-z*a"
+    ssa z a instructions =
+      [ "define i32 @main() {", "entry:"
+      , "  %n1b0 = add i32 0, " <> z
+      , "  %n1b1 = add i32 0, " <> a
+      , "  %n1b2 = add i32 0, 2147483648"
+      ] ++ instructions ++ ["}"]
+    distributed l r =
+      [ "  %n1b3 = mul i32 %n1b0, " <> l
+      , "  %n1b4 = mul i32 %n1b0, " <> r
+      , "  %n1b5 = sub i32 %n1b3, %n1b4"
+      , "  ret i32 %n1b5" ]
+    factored l r =
+      [ "  %n1b3 = sub i32 " <> l <> ", " <> r
+      , "  %n1b4 = mul i32 %n1b0, %n1b3"
+      , "  ret i32 %n1b4" ]
+    aReg = "%n1b1"
+    bReg = "%n1b2"
+    positive =
+      [ (first,0,ssa "0" upper (distributed aReg bReg))
+      , (second,0,ssa "0" upper (distributed bReg aReg))
+      , (fixture "0" lower "z*a-z*b",0,ssa "0" lower (distributed aReg bReg))
+      , (fixture "0" lower "z*(b-a)",0,ssa "0" lower (factored bReg aReg))
+      , (fixture "0" upper "z*(a-b)",0,ssa "0" upper (factored aReg bReg))
+      , (fixture "1" lower "z*b-z*a",1,ssa "1" lower (distributed bReg aReg))
+      , (fixture "1" lower "z*(b-a)",1,ssa "1" lower (factored bReg aReg)) ]
+    extent i j start end = UIntExtent i j start end start end
+    refusal site whole operator = RunnableClosedUIntError
+      (ClosedUIntOperation site whole operator ClosedUIntSubtract
+        2147483647 2147483648 (-1) (ClosedUIntResultOutOfRange 32 (-1)))
+    negative =
+      [ (fixture "0" lower "z*(a-b)",
+          refusal "s3:rRG" (extent 24 27 85 88) (extent 25 26 86 87))
+      , (fixture "0" lower "(a-b)*z",
+          refusal "s3:rLG" (extent 22 25 83 86) (extent 23 24 84 85))
+      , (fixture "1" lower "z*a-z*b",
+          refusal "s3:r" (extent 21 28 82 89) (extent 24 25 85 86)) ]
+    accepts target (source,value,expectedRows) =
+      case (compileRunnableForTarget target file source,compileN1BForTarget target file source) of
+        (Right one,Right checked) -> arithResult value one
+          && verifyRunnableSourceProjection file source (runnableSystemsArtifact one) == Right ()
+          && drop 2 (Text.lines (n1bLLVMText checked)) == expectedRows
+          && verifyN1BRaw target file source (n1bRaw checked) == Right checked
+        _ -> False
+    check target =
+      case (compileRunnableForTarget target file first,compileN1BForTarget target file first,
+            compileRunnableForTarget target file second,compileN1BForTarget target file second) of
+        (Right one,Right oneSSA,Right two,Right twoSSA) ->
+          let original = runnableSystemsArtifact one
+              alternate = runnableSystemsArtifact two
+              rejects (source,expected) =
+                compileRunnableForTarget target file source == Left expected
+                  && verifyRunnableSourceProjection file source original == Left expected
+                  && compileN1BForTarget target file source == Left expected
+                  && verifyN1BRaw target file source (n1bRaw oneSSA) == Left expected
+          in all (accepts target) positive && all rejects negative
             && systemsArtifactProgram original == systemsArtifactProgram alternate
             && verifyRunnableSourceProjection file first alternate ==
                  Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
