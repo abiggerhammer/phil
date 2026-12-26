@@ -2501,3 +2501,278 @@ Print Assumptions p8_h9_compare_normalized_nested_prefix.
 Print Assumptions p8_h9_compare_normalized_refuses_duplicate_class.
 
 End P8H9CanonicalComparison.
+
+Section P8H9TextEmbedding.
+
+(* Apply one text transformation to every atom and key, retaining the
+   constructor, member position, and key-value attachment. *)
+Fixpoint p8_h9_map_text (embed : list nat -> list nat) (f : P8D2Form) :
+    P8D2Form :=
+  match f with
+  | P8D2Atom bytes => P8D2Atom (embed bytes)
+  | P8D2Ordered xs => P8D2Ordered (p8_h9_map_member_text embed xs)
+  | P8D2Unordered xs => P8D2Unordered (p8_h9_map_member_text embed xs)
+  | P8D2Record xs => P8D2Record (p8_h9_map_field_text embed xs)
+  end
+with p8_h9_map_member_text (embed : list nat -> list nat) (xs : P8D2Forms) :
+    P8D2Forms :=
+  match xs with
+  | P8D2Nil => P8D2Nil
+  | P8D2Cons x tail =>
+      P8D2Cons (p8_h9_map_text embed x) (p8_h9_map_member_text embed tail)
+  end
+with p8_h9_map_field_text (embed : list nat -> list nat) (xs : P8D2Fields) :
+    P8D2Fields :=
+  match xs with
+  | P8D2FieldNil => P8D2FieldNil
+  | P8D2FieldCons key value tail =>
+      P8D2FieldCons (embed key) (p8_h9_map_text embed value)
+        (p8_h9_map_field_text embed tail)
+  end.
+
+Local Lemma p8_h9_insert_strict_map :
+  forall (A B : Type) (f : A -> B) compareA compareB,
+    (forall x y, compareB (f x) (f y) = compareA x y) ->
+    forall x xs,
+      p8_h9_insert_strict compareB (f x) (map f xs) =
+      option_map (map f) (p8_h9_insert_strict compareA x xs).
+Proof.
+  intros A B f compareA compareB Compare x xs.
+  induction xs as [|y tail IH]; [reflexivity|].
+  cbn [map p8_h9_insert_strict]. rewrite Compare.
+  destruct (compareA x y); try reflexivity.
+  rewrite IH. destruct (p8_h9_insert_strict compareA x tail); reflexivity.
+Qed.
+
+Local Lemma p8_h9_sort_strict_map :
+  forall (A B : Type) (f : A -> B) compareA compareB,
+    (forall x y, compareB (f x) (f y) = compareA x y) ->
+    forall xs,
+      p8_h9_sort_strict compareB (map f xs) =
+      option_map (map f) (p8_h9_sort_strict compareA xs).
+Proof.
+  intros A B f compareA compareB Compare xs.
+  induction xs as [|x tail IH]; [reflexivity|].
+  cbn [map p8_h9_sort_strict]. rewrite IH.
+  destruct (p8_h9_sort_strict compareA tail); [|reflexivity].
+  now apply p8_h9_insert_strict_map.
+Qed.
+
+Context (embed : list nat -> list nat).
+Hypothesis EmbedOrder : forall x y,
+  p8_d2_compare_bytes (embed x) (embed y) = p8_d2_compare_bytes x y.
+
+Fixpoint p8_h9_compare_mapped_text (x : P8D2Form) {struct x} :
+  forall y, p8_d2_compare_form (p8_h9_map_text embed x)
+    (p8_h9_map_text embed y) = p8_d2_compare_form x y
+with p8_h9_compare_mapped_member_text (xs : P8D2Forms) {struct xs} :
+  forall ys, p8_d2_compare_forms (p8_h9_map_member_text embed xs)
+    (p8_h9_map_member_text embed ys) = p8_d2_compare_forms xs ys
+with p8_h9_compare_mapped_field_text (xs : P8D2Fields) {struct xs} :
+  forall ys, p8_d2_compare_fields (p8_h9_map_field_text embed xs)
+    (p8_h9_map_field_text embed ys) = p8_d2_compare_fields xs ys.
+Proof.
+  - destruct x, y; cbn; try reflexivity.
+    + apply EmbedOrder.
+    + apply p8_h9_compare_mapped_member_text.
+    + apply p8_h9_compare_mapped_member_text.
+    + apply p8_h9_compare_mapped_field_text.
+  - destruct xs as [|x tail], ys as [|y rest]; cbn; try reflexivity.
+    now rewrite (p8_h9_compare_mapped_text x y),
+      (p8_h9_compare_mapped_member_text tail rest).
+  - destruct xs as [|key x tail], ys as [|key' y rest]; cbn; try reflexivity.
+    now rewrite EmbedOrder, (p8_h9_compare_mapped_text x y),
+      (p8_h9_compare_mapped_field_text tail rest).
+Qed.
+
+Local Definition p8_h9_map_entry_text (entry : list nat * P8D2Form) :=
+  (embed (fst entry), p8_h9_map_text embed (snd entry)).
+
+Local Lemma p8_h9_normalizer_members_map : forall xs,
+  p8_h9_normalizer_members (p8_h9_map_member_text embed xs) =
+  map (p8_h9_map_text embed) (p8_h9_normalizer_members xs).
+Proof. induction xs; cbn; f_equal; assumption. Qed.
+
+Local Lemma p8_h9_normalizer_fields_map : forall xs,
+  p8_h9_normalizer_fields (p8_h9_map_field_text embed xs) =
+  map p8_h9_map_entry_text (p8_h9_normalizer_fields xs).
+Proof. induction xs; cbn; f_equal; assumption. Qed.
+
+Local Lemma p8_h9_pack_members_map : forall xs,
+  p8_h9_pack_members (map (p8_h9_map_text embed) xs) =
+  p8_h9_map_member_text embed (p8_h9_pack_members xs).
+Proof.
+  unfold p8_h9_pack_members.
+  induction xs as [|x tail IH]; [reflexivity|].
+  cbn. now rewrite IH.
+Qed.
+
+Local Lemma p8_h9_pack_fields_map : forall xs,
+  p8_h9_pack_fields (map p8_h9_map_entry_text xs) =
+  p8_h9_map_field_text embed (p8_h9_pack_fields xs).
+Proof.
+  unfold p8_h9_pack_fields.
+  induction xs as [|[key value] tail IH]; [reflexivity|].
+  cbn. now rewrite IH.
+Qed.
+
+Local Lemma p8_h9_normalize_members_order_map : forall xs,
+  p8_h9_normalize_members_order (p8_h9_map_member_text embed xs) =
+  option_map (p8_h9_map_member_text embed) (p8_h9_normalize_members_order xs).
+Proof.
+  intro xs. unfold p8_h9_normalize_members_order.
+  rewrite p8_h9_normalizer_members_map.
+  rewrite (p8_h9_sort_strict_map _ _ (p8_h9_map_text embed)
+    p8_d2_compare_form p8_d2_compare_form p8_h9_compare_mapped_text).
+  destruct (p8_h9_sort_strict p8_d2_compare_form (p8_h9_normalizer_members xs));
+    cbn; [now rewrite p8_h9_pack_members_map|reflexivity].
+Qed.
+
+Local Lemma p8_h9_normalize_fields_order_map : forall xs,
+  p8_h9_normalize_fields_order (p8_h9_map_field_text embed xs) =
+  option_map (p8_h9_map_field_text embed) (p8_h9_normalize_fields_order xs).
+Proof.
+  intro xs. unfold p8_h9_normalize_fields_order.
+  rewrite p8_h9_normalizer_fields_map.
+  rewrite (p8_h9_sort_strict_map _ _ p8_h9_map_entry_text
+    p8_h9_compare_entry_keys p8_h9_compare_entry_keys)
+    by (intros; apply EmbedOrder).
+  destruct (p8_h9_sort_strict p8_h9_compare_entry_keys (p8_h9_normalizer_fields xs));
+    cbn; [now rewrite p8_h9_pack_fields_map|reflexivity].
+Qed.
+
+Lemma p8_h9_map_text_injective : forall x y,
+  p8_h9_map_text embed x = p8_h9_map_text embed y -> x = y.
+Proof.
+  intros x y Same. apply p8_h9_compare_form_eq_reflect.
+  rewrite <- p8_h9_compare_mapped_text, Same.
+  apply p8_h9_compare_form_reflexive.
+Qed.
+
+Hypothesis EmbedValidity : forall bytes,
+  p8_d2_text_valid (embed bytes) = p8_d2_text_valid bytes.
+
+(* Option equality transports both the exact resulting tree and refusal.
+   Strict sorting follows the same branch at every comparison. *)
+Fixpoint p8_h9_normalize_mapped_text (f : P8D2Form) {struct f} :
+  p8_h9_normalize_form (p8_h9_map_text embed f) =
+  option_map (p8_h9_map_text embed) (p8_h9_normalize_form f)
+with p8_h9_normalize_mapped_children (xs : P8D2Forms) {struct xs} :
+  p8_h9_normalize_children (p8_h9_map_member_text embed xs) =
+  option_map (p8_h9_map_member_text embed) (p8_h9_normalize_children xs)
+with p8_h9_normalize_mapped_values (xs : P8D2Fields) {struct xs} :
+  p8_h9_normalize_values (p8_h9_map_field_text embed xs) =
+  option_map (p8_h9_map_field_text embed) (p8_h9_normalize_values xs).
+Proof.
+  - destruct f as [bytes|xs|xs|xs]; cbn.
+    + rewrite EmbedValidity. destruct (p8_d2_text_valid bytes); reflexivity.
+    + rewrite (p8_h9_normalize_mapped_children xs).
+      destruct (p8_h9_normalize_children xs); reflexivity.
+    + rewrite (p8_h9_normalize_mapped_children xs).
+      destruct (p8_h9_normalize_children xs) as [sorted|]; [|reflexivity].
+      cbn. rewrite p8_h9_normalize_members_order_map.
+      destruct (p8_h9_normalize_members_order sorted); reflexivity.
+    + rewrite (p8_h9_normalize_mapped_values xs).
+      destruct (p8_h9_normalize_values xs) as [entries|]; [|reflexivity].
+      cbn. rewrite p8_h9_normalize_fields_order_map.
+      destruct (p8_h9_normalize_fields_order entries); reflexivity.
+  - destruct xs as [|x tail]; cbn; [reflexivity|].
+    rewrite (p8_h9_normalize_mapped_text x), (p8_h9_normalize_mapped_children tail).
+    destruct (p8_h9_normalize_form x), (p8_h9_normalize_children tail); reflexivity.
+  - destruct xs as [|key value tail]; cbn; [reflexivity|].
+    rewrite EmbedValidity, (p8_h9_normalize_mapped_text value),
+      (p8_h9_normalize_mapped_values tail).
+    destruct (p8_d2_text_valid key), (p8_h9_normalize_form value),
+      (p8_h9_normalize_values tail); reflexivity.
+Qed.
+
+Theorem p8_h9_valid_mapped_text : forall f,
+  p8_d2_valid_form (p8_h9_map_text embed f) = true <->
+  p8_d2_valid_form f = true.
+Proof.
+  intro f. rewrite <- !p8_h9_normalize_exactly_fixed.
+  rewrite p8_h9_normalize_mapped_text.
+  split.
+  - destruct (p8_h9_normalize_form f) as [result|]; [|discriminate].
+    intros Same. injection Same as Same.
+    now apply p8_h9_map_text_injective in Same; subst result.
+  - intros Fixed. now rewrite Fixed.
+Qed.
+
+Theorem p8_h9_compare_normalized_mapped_text : forall left right,
+  p8_h9_compare_normalized (p8_h9_map_text embed left)
+    (p8_h9_map_text embed right) = p8_h9_compare_normalized left right.
+Proof.
+  intros left right. unfold p8_h9_compare_normalized.
+  rewrite !p8_h9_normalize_mapped_text.
+  destruct (p8_h9_normalize_form left), (p8_h9_normalize_form right);
+    cbn; try reflexivity.
+  now rewrite p8_h9_compare_mapped_text.
+Qed.
+
+End P8H9TextEmbedding.
+
+Print Assumptions p8_h9_insert_strict_map.
+Print Assumptions p8_h9_sort_strict_map.
+Print Assumptions p8_h9_compare_mapped_text.
+Print Assumptions p8_h9_compare_mapped_member_text.
+Print Assumptions p8_h9_compare_mapped_field_text.
+Print Assumptions p8_h9_normalizer_members_map.
+Print Assumptions p8_h9_normalizer_fields_map.
+Print Assumptions p8_h9_pack_members_map.
+Print Assumptions p8_h9_pack_fields_map.
+Print Assumptions p8_h9_normalize_members_order_map.
+Print Assumptions p8_h9_normalize_fields_order_map.
+Print Assumptions p8_h9_map_text_injective.
+Print Assumptions p8_h9_normalize_mapped_text.
+Print Assumptions p8_h9_normalize_mapped_children.
+Print Assumptions p8_h9_normalize_mapped_values.
+Print Assumptions p8_h9_valid_mapped_text.
+Print Assumptions p8_h9_compare_normalized_mapped_text.
+
+(* A concrete non-identity embedding. A single ASCII NUL byte always
+   decodes on its own and leaves the original stream intact. *)
+Lemma p8_h9_text_nul_prefix_valid : forall bytes,
+  p8_d2_text_valid (0 :: bytes) = p8_d2_text_valid bytes.
+Proof.
+  intro bytes.
+  unfold p8_d2_text_valid, P8D1UnicodeStreamModel.p8_d1_decode.
+  cbn [length P8D1UnicodeStreamModel.p8_d1_decode_fuel].
+  assert (P8D1UnicodeStreamModel.p8_d1_decode_one (0 :: bytes) =
+    Some (P8Utf8One 0, bytes)) as DecodePrefix by reflexivity.
+  rewrite DecodePrefix.
+  destruct (P8D1UnicodeStreamModel.p8_d1_decode_fuel (length bytes) bytes);
+    reflexivity.
+Qed.
+
+Corollary p8_h9_compare_normalized_nul_prefix : forall left right,
+  p8_h9_compare_normalized (p8_h9_map_text (cons 0) left)
+    (p8_h9_map_text (cons 0) right) = p8_h9_compare_normalized left right.
+Proof.
+  apply p8_h9_compare_normalized_mapped_text.
+  - exact (p8_h9_compare_bytes_common_prefix [0]).
+  - apply p8_h9_text_nul_prefix_valid.
+Qed.
+
+Example p8_h9_nul_prefix_orders_nested_unsorted_records :
+  let key := [195; 169] in
+  let longer := [195; 169; 0] in
+  let nested x := P8D2Record (P8D2FieldCons longer (P8D2Atom key)
+    (P8D2FieldCons key (P8D2Ordered (P8D2Cons x P8D2Nil)) P8D2FieldNil)) in
+  p8_h9_compare_normalized
+    (p8_h9_map_text (cons 0) (nested (P8D2Atom key)))
+    (p8_h9_map_text (cons 0) (nested (P8D2Atom longer))) = Some Lt.
+Proof. cbv zeta. rewrite p8_h9_compare_normalized_nul_prefix. reflexivity. Qed.
+
+Example p8_h9_nul_prefix_keeps_malformed_nested_key_rejected :
+  let form := P8D2Ordered (P8D2Cons
+    (P8D2Record (P8D2FieldCons [192; 128] (P8D2Atom [195; 169]) P8D2FieldNil))
+    P8D2Nil) in
+  p8_h9_compare_normalized (p8_h9_map_text (cons 0) form)
+    (p8_h9_map_text (cons 0) form) = None.
+Proof. cbv zeta. rewrite p8_h9_compare_normalized_nul_prefix. reflexivity. Qed.
+
+Print Assumptions p8_h9_text_nul_prefix_valid.
+Print Assumptions p8_h9_compare_normalized_nul_prefix.
+Print Assumptions p8_h9_nul_prefix_orders_nested_unsorted_records.
+Print Assumptions p8_h9_nul_prefix_keeps_malformed_nested_key_rejected.
