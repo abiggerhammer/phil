@@ -3545,3 +3545,139 @@ Print Assumptions p8_h9_compare_text_valid_mapped_form.
 Print Assumptions p8_h9_compare_text_valid_mapped_members.
 Print Assumptions p8_h9_compare_text_valid_mapped_fields.
 Print Assumptions p8_h9_raw_text_order_ties_rejected_prefix_before_field_tail.
+
+Section P8H9NormalizationTextInventory.
+
+(* A normalizer may move a whole member or record entry. Preserve one
+   occurrence per text leaf, even when distinct positions hold equal text. *)
+Local Lemma p8_h9_member_texts_flat_map : forall xs,
+  p8_h9_member_texts xs =
+  flat_map p8_h9_form_texts (p8_h9_normalizer_members xs).
+Proof. induction xs; cbn; [reflexivity|now rewrite IHxs]. Qed.
+
+Local Lemma p8_h9_field_texts_flat_map : forall xs,
+  p8_h9_field_texts xs =
+  flat_map (fun field => fst field :: p8_h9_form_texts (snd field))
+    (p8_h9_normalizer_fields xs).
+Proof. induction xs; cbn; [reflexivity|now rewrite IHxs]. Qed.
+
+Local Lemma p8_h9_rearranged_text_inventory_mutual :
+  (forall x y, p8_h9_rearranged x y ->
+    Permutation (p8_h9_form_texts x) (p8_h9_form_texts y)) /\
+  (forall xs ys, p8_h9_rearranged_children xs ys ->
+    Permutation (p8_h9_member_texts xs) (p8_h9_member_texts ys)) /\
+  (forall xs ys, p8_h9_rearranged_values xs ys ->
+    Permutation (p8_h9_field_texts xs) (p8_h9_field_texts ys)).
+Proof.
+  apply p8_h9_rearranged_mutual_induction.
+  - reflexivity.
+  - intros xs ys _ Children. exact Children.
+  - intros xs ys _ Children. exact Children.
+  - intros xs ys Permuted. cbn. rewrite !p8_h9_member_texts_flat_map.
+    now apply Permutation_flat_map.
+  - intros xs ys _ Values. exact Values.
+  - intros xs ys Permuted. cbn. rewrite !p8_h9_field_texts_flat_map.
+    now apply Permutation_flat_map.
+  - intros x y _ Texts. now symmetry.
+  - intros x y z _ First _ Second. now transitivity (p8_h9_form_texts y).
+  - reflexivity.
+  - intros x y xs ys _ Head _ Tail. cbn. now apply Permutation_app.
+  - reflexivity.
+  - intros key x y xs ys _ Value _ Tail. cbn.
+    now apply perm_skip, Permutation_app.
+Qed.
+
+Theorem p8_h9_rearranged_text_inventory : forall x y,
+  p8_h9_rearranged x y ->
+  Permutation (p8_h9_form_texts x) (p8_h9_form_texts y).
+Proof. exact (proj1 p8_h9_rearranged_text_inventory_mutual). Qed.
+
+Theorem p8_h9_normalize_text_inventory : forall f result,
+  p8_h9_normalize_form f = Some result ->
+  Permutation (p8_h9_form_texts f) (p8_h9_form_texts result).
+Proof.
+  intros f result Success. apply p8_h9_rearranged_text_inventory.
+  now apply p8_h9_normalize_form_rearranges.
+Qed.
+
+Theorem p8_h9_rearranged_all_text_valid : forall x y,
+  p8_h9_rearranged x y ->
+  (p8_h9_all_text_valid x <-> p8_h9_all_text_valid y).
+Proof.
+  intros x y Related. apply p8_h9_rearranged_text_inventory in Related.
+  unfold p8_h9_all_text_valid. split; intro Valid.
+  - exact (Permutation_Forall Related Valid).
+  - exact (Permutation_Forall (Permutation_sym Related) Valid).
+Qed.
+
+Local Fixpoint p8_h9_valid_form_all_text_valid (f : P8D2Form) {struct f} :
+  p8_d2_valid_form f = true -> p8_h9_all_text_valid f
+with p8_h9_valid_members_all_text_valid (xs : P8D2Forms) {struct xs} :
+  p8_d2_valid_forms xs = true -> p8_h9_all_member_text_valid xs
+with p8_h9_valid_fields_all_text_valid (xs : P8D2Fields) {struct xs} :
+  p8_d2_valid_fields xs = true -> p8_h9_all_field_text_valid xs.
+Proof.
+  - destruct f; intro Valid; cbn in Valid.
+    + unfold p8_h9_all_text_valid. cbn. now constructor.
+    + now apply p8_h9_valid_members_all_text_valid.
+    + apply andb_true_iff in Valid as [_ Valid].
+      now apply p8_h9_valid_members_all_text_valid.
+    + apply andb_true_iff in Valid as [_ Valid].
+      now apply p8_h9_valid_fields_all_text_valid.
+  - destruct xs as [|x tail]; intro Valid.
+    + constructor.
+    + cbn in Valid. apply andb_true_iff in Valid as [Head Tail].
+      unfold p8_h9_all_member_text_valid. cbn. apply Forall_app. split.
+      * now apply p8_h9_valid_form_all_text_valid.
+      * now apply p8_h9_valid_members_all_text_valid.
+  - destruct xs as [|key x tail]; intro Valid.
+    + constructor.
+    + cbn in Valid. apply andb_true_iff in Valid as [Head Tail].
+      apply andb_true_iff in Head as [Key Value].
+      unfold p8_h9_all_field_text_valid. cbn. constructor; [exact Key|].
+      apply Forall_app. split.
+      * now apply p8_h9_valid_form_all_text_valid.
+      * now apply p8_h9_valid_fields_all_text_valid.
+Qed.
+
+Theorem p8_h9_normalize_refuses_malformed_text : forall f,
+  ~ p8_h9_all_text_valid f -> p8_h9_normalize_form f = None.
+Proof.
+  intros f Malformed. destruct (p8_h9_normalize_form f) as [result|] eqn:Result;
+    [|reflexivity].
+  apply p8_h9_normalize_valid_representative in Result as [Valid Related].
+  exfalso. apply Malformed, (proj2 (p8_h9_rearranged_all_text_valid _ _ Related)).
+  now apply p8_h9_valid_form_all_text_valid.
+Qed.
+
+Example p8_h9_normalize_text_inventory_keeps_repeated_non_ascii :
+  let key := [195; 169] in
+  let prefix_extension := [195; 169; 0] in
+  let value := P8D2Ordered (P8D2Cons (P8D2Atom key)
+    (P8D2Cons (P8D2Atom key) P8D2Nil)) in
+  let unsorted := P8D2Record (P8D2FieldCons prefix_extension value
+    (P8D2FieldCons key (P8D2Atom []) P8D2FieldNil)) in
+  let sorted := P8D2Record (P8D2FieldCons key (P8D2Atom [])
+    (P8D2FieldCons prefix_extension value P8D2FieldNil)) in
+  p8_h9_normalize_form unsorted = Some sorted /\
+  p8_h9_form_texts unsorted = [prefix_extension; key; key; key; []] /\
+  p8_h9_form_texts sorted = [key; []; prefix_extension; key; key] /\
+  Permutation (p8_h9_form_texts unsorted) (p8_h9_form_texts sorted).
+Proof.
+  cbv zeta. do 3 (split; [reflexivity|]).
+  now apply p8_h9_normalize_text_inventory.
+Qed.
+
+End P8H9NormalizationTextInventory.
+
+Print Assumptions p8_h9_member_texts_flat_map.
+Print Assumptions p8_h9_field_texts_flat_map.
+Print Assumptions p8_h9_rearranged_text_inventory_mutual.
+Print Assumptions p8_h9_rearranged_text_inventory.
+Print Assumptions p8_h9_normalize_text_inventory.
+Print Assumptions p8_h9_rearranged_all_text_valid.
+Print Assumptions p8_h9_valid_form_all_text_valid.
+Print Assumptions p8_h9_valid_members_all_text_valid.
+Print Assumptions p8_h9_valid_fields_all_text_valid.
+Print Assumptions p8_h9_normalize_refuses_malformed_text.
+Print Assumptions p8_h9_normalize_text_inventory_keeps_repeated_non_ascii.
