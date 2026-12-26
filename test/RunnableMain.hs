@@ -93,6 +93,7 @@ main = do
     , test "closed U32 subtracts across the signed boundary without signed comparison or zero repair" closedSignedBoundaryOrder
     , test "closed U32 retains ordered alias use sites when both operands share a register" closedSameRootOperandOrder
     , test "closed U32 evaluates the right operand even when a left zero determines the result" closedZeroLeftRange
+    , test "closed U32 factorization checks the sum even when its factor is zero" closedAdditiveFactorizationBoundary
     , test "closed U32 multiplication admits the exact last quotient and refuses the next before repair" closedProductQuotientBoundary
     , test "closed U32 rejects equal-result arithmetic operator substitution in all evidence layers" closedEqualResultOperatorReplay
     , test "closed U32 admits exact additive complements and refuses one-step repaired range failures" closedAdditiveThresholds
@@ -2926,3 +2927,92 @@ closedDuplicateRepairEnvironment = all check supportedCompilerTargets
                      (N1BRaw tag otherGraph otherLLVM otherText [src,g,m,t]) == ssaRefusal
             _ -> False
       _ -> False
+
+
+-- Factoring a checked sum of zero products can introduce an intermediate
+-- range failure; the unfactored form still retains two distinct high-bit
+-- binders. At the exact sum boundary, both forms must verify, with their
+-- own ordered SSA. A one-valued factor exposes overflow in the unfactored
+-- outer addition instead of in the factored right child.
+closedAdditiveFactorizationBoundary :: Bool
+closedAdditiveFactorizationBoundary = all check supportedCompilerTargets
+  where
+    file = "closed-additive-factorization.phil"
+    fixture z a expression = arithSource
+      ("let z=" <> z <> "; let a=" <> a
+        <> "; let b=2147483648; return " <> expression <> ";")
+    atBoundary = "2147483647"
+    aboveBoundary = "2147483648"
+    source = fixture "0" aboveBoundary "z*a+z*b"
+    swapped = fixture "0" aboveBoundary "z*b+z*a"
+    expectedSSA z a instructions =
+      [ "define i32 @main() {", "entry:"
+      , "  %n1b0 = add i32 0, " <> z
+      , "  %n1b1 = add i32 0, " <> a
+      , "  %n1b2 = add i32 0, 2147483648"
+      ] ++ instructions ++ ["}"]
+    distributed l r =
+      [ "  %n1b3 = mul i32 %n1b0, " <> l
+      , "  %n1b4 = mul i32 %n1b0, " <> r
+      , "  %n1b5 = add i32 %n1b3, %n1b4"
+      , "  ret i32 %n1b5" ]
+    factored l r =
+      [ "  %n1b3 = add i32 " <> l <> ", " <> r
+      , "  %n1b4 = mul i32 %n1b0, %n1b3"
+      , "  ret i32 %n1b4" ]
+    good =
+      [ (source,0,expectedSSA "0" aboveBoundary (distributed "%n1b1" "%n1b2"))
+      , (swapped,0,expectedSSA "0" aboveBoundary (distributed "%n1b2" "%n1b1"))
+      , (fixture "0" atBoundary "z*a+z*b",0,
+          expectedSSA "0" atBoundary (distributed "%n1b1" "%n1b2"))
+      , (fixture "0" atBoundary "z*(a+b)",0,
+          expectedSSA "0" atBoundary (factored "%n1b1" "%n1b2"))
+      , (fixture "1" atBoundary "z*(b+a)",4294967295,
+          expectedSSA "1" atBoundary (factored "%n1b2" "%n1b1"))
+      , (fixture "1" atBoundary "z*a+z*b",4294967295,
+          expectedSSA "1" atBoundary (distributed "%n1b1" "%n1b2"))
+      ]
+    range i j start end = UIntExtent i j start end start end
+    refusal site whole operator = RunnableClosedUIntError
+      (ClosedUIntOperation site whole operator ClosedUIntAdd
+        2147483648 2147483648 4294967296 (ClosedUIntResultOutOfRange 32 4294967296))
+    negative =
+      [ (fixture "0" aboveBoundary "z*(a+b)",
+          refusal "s3:rRG" (range 24 27 85 88) (range 25 26 86 87))
+      , (fixture "0" aboveBoundary "z*(b+a)",
+          refusal "s3:rRG" (range 24 27 85 88) (range 25 26 86 87))
+      , (fixture "1" aboveBoundary "z*a+z*b",
+          refusal "s3:r" (range 21 28 82 89) (range 24 25 85 86))
+      ]
+    exercise target (src,value,expectedRows) =
+      case (compileRunnableForTarget target file src,compileN1BForTarget target file src) of
+        (Right one,Right ssa) -> arithResult value one
+          && verifyRunnableSourceProjection file src (runnableSystemsArtifact one) == Right ()
+          && drop 2 (Text.lines (n1bLLVMText ssa)) == expectedRows
+          && verifyN1BRaw target file src (n1bRaw ssa) == Right ssa
+        _ -> False
+    check target =
+      case (compileRunnableForTarget target file source,compileN1BForTarget target file source,
+            compileRunnableForTarget target file swapped,compileN1BForTarget target file swapped) of
+        (Right one,Right oneSSA,Right two,Right twoSSA) ->
+          let original = runnableSystemsArtifact one
+              alternate = runnableSystemsArtifact two
+              rejects (bad,expected) =
+                compileRunnableForTarget target file bad == Left expected
+                  && verifyRunnableSourceProjection file bad original == Left expected
+                  && compileN1BForTarget target file bad == Left expected
+                  && verifyN1BRaw target file bad (n1bRaw oneSSA) == Left expected
+          in all (exercise target) good && all rejects negative
+            && systemsArtifactProgram original == systemsArtifactProgram alternate
+            && verifyRunnableSourceProjection file source alternate ==
+                 Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+            && case (n1bRaw oneSSA,n1bRaw twoSSA) of
+              (N1BRaw tag graph _ _ [src,_,_,_],
+               N1BRaw otherTag otherGraph otherLLVM otherText [otherSrc,g,m,t]) ->
+                tag == otherTag && src /= otherSrc && graph /= otherGraph
+                  && verifyN1BRaw target file source
+                       (N1BRaw tag otherGraph otherLLVM otherText [src,g,m,t]) ==
+                       Left (RunnableClosedUIntError
+                         (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+              _ -> False
+        _ -> False
