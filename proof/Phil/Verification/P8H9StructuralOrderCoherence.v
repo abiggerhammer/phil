@@ -3817,3 +3817,115 @@ Print Assumptions p8_h9_normalizable_fields_factors.
 Print Assumptions p8_h9_normalize_refusal_on_valid_text.
 Print Assumptions p8_h9_normalize_refuses_collision_with_valid_prefix_keys.
 Print Assumptions p8_h9_normalize_refuses_malformed_without_collision.
+
+Section P8H9CollisionFreeTextMap.
+
+Context (transform : list nat -> list nat).
+Hypothesis InjectiveText :
+  forall x y, transform x = transform y -> x = y.
+
+(* This concerns the uniqueness obligations even when some text is malformed.
+   Injectivity alone suffices: the order and validity of the images may change. *)
+Local Lemma p8_h9_unordered_distinct_injective_text_map : forall members,
+  StronglySorted (fun x y => ~ p8_h9_rearranged x y)
+    (map (p8_h9_map_text transform) members) <->
+  StronglySorted (fun x y => ~ p8_h9_rearranged x y) members.
+Proof.
+  induction members as [|head tail IH]; cbn.
+  - split; intro; constructor.
+  - split; intro Distinct; inversion Distinct as [|? ? Rest Head];
+      constructor; try now apply IH.
+    + rewrite Forall_forall in Head |- *.
+      intros other Present Related.
+      apply (Head (p8_h9_map_text transform other)).
+      * now apply in_map.
+      * now apply p8_h9_rearranged_text_map.
+    + rewrite Forall_forall in Head |- *.
+      intros mapped Present Related.
+      apply in_map_iff in Present as [other [Same Present]].
+      subst mapped. apply (Head _ Present).
+      now apply (p8_h9_rearranged_injective_text_map transform InjectiveText).
+Qed.
+
+Local Lemma p8_h9_record_keys_injective_text_map : forall fields,
+  NoDup (map fst
+    (p8_h9_normalizer_fields (p8_h9_map_field_text transform fields))) <->
+  NoDup (map fst (p8_h9_normalizer_fields fields)).
+Proof.
+  intro fields. rewrite p8_h9_normalizer_fields_map.
+  replace (map fst (map (p8_h9_map_entry_text transform)
+    (p8_h9_normalizer_fields fields))) with
+    (map transform (map fst (p8_h9_normalizer_fields fields))) by
+    (rewrite !map_map; reflexivity).
+  generalize (map fst (p8_h9_normalizer_fields fields)) as keys.
+  intro keys. induction keys as [|key tail IH]; cbn.
+  - split; intro; constructor.
+  - rewrite !NoDup_cons_iff, IH.
+    split; intros [Fresh Rest]; split; try exact Rest.
+    + intro Same. apply Fresh. now apply in_map.
+    + intro Same. apply in_map_iff in Same as [other [Equal Present]].
+      apply InjectiveText in Equal. now subst other.
+Qed.
+
+Fixpoint p8_h9_collision_free_form_injective_text_map (f : P8D2Form)
+    {struct f} :
+  p8_h9_collision_free_form (p8_h9_map_text transform f) <->
+  p8_h9_collision_free_form f
+with p8_h9_collision_free_members_injective_text_map (xs : P8D2Forms)
+    {struct xs} :
+  p8_h9_collision_free_members (p8_h9_map_member_text transform xs) <->
+  p8_h9_collision_free_members xs
+with p8_h9_collision_free_fields_injective_text_map (xs : P8D2Fields)
+    {struct xs} :
+  p8_h9_collision_free_fields (p8_h9_map_field_text transform xs) <->
+  p8_h9_collision_free_fields xs.
+Proof.
+  - destruct f as [bytes|xs|xs|xs]; cbn.
+    + reflexivity.
+    + apply p8_h9_collision_free_members_injective_text_map.
+    + rewrite (p8_h9_collision_free_members_injective_text_map xs),
+        p8_h9_normalizer_members_map, p8_h9_unordered_distinct_injective_text_map.
+      reflexivity.
+    + rewrite (p8_h9_collision_free_fields_injective_text_map xs),
+        p8_h9_record_keys_injective_text_map. reflexivity.
+  - destruct xs as [|x tail]; cbn; [reflexivity|].
+    rewrite (p8_h9_collision_free_form_injective_text_map x),
+      (p8_h9_collision_free_members_injective_text_map tail). reflexivity.
+  - destruct xs as [|key value tail]; cbn; [reflexivity|].
+    rewrite (p8_h9_collision_free_form_injective_text_map value),
+      (p8_h9_collision_free_fields_injective_text_map tail). reflexivity.
+Qed.
+
+End P8H9CollisionFreeTextMap.
+
+Example p8_h9_injective_text_map_can_invalidate_distinct_fields :
+  let prefix := [195; 169] in
+  let extended := [195; 169; 0] in
+  let value := P8D2Ordered (P8D2Cons (P8D2Atom prefix) P8D2Nil) in
+  let form := P8D2Record (P8D2FieldCons prefix value
+    (P8D2FieldCons extended value P8D2FieldNil)) in
+  let mapped := p8_h9_map_text (cons 128) form in
+  p8_h9_all_text_valid form /\
+  p8_h9_collision_free_form mapped /\
+  ~ p8_h9_all_text_valid mapped.
+Proof.
+  cbv zeta.
+  split; [unfold p8_h9_all_text_valid; cbn; repeat constructor|].
+  split.
+  - assert (forall x y : list nat, 128 :: x = 128 :: y -> x = y) as Injective.
+    { intros x y Same. now inversion Same. }
+    apply (proj2 (p8_h9_collision_free_form_injective_text_map
+      (cons 128) Injective _)).
+    cbn. split; [tauto|].
+    constructor; [intros [Same|[]]; discriminate|].
+    constructor; [tauto|constructor].
+  - unfold p8_h9_all_text_valid. cbn. intro Valid.
+    apply Forall_inv in Valid. discriminate.
+Qed.
+
+Print Assumptions p8_h9_unordered_distinct_injective_text_map.
+Print Assumptions p8_h9_record_keys_injective_text_map.
+Print Assumptions p8_h9_collision_free_form_injective_text_map.
+Print Assumptions p8_h9_collision_free_members_injective_text_map.
+Print Assumptions p8_h9_collision_free_fields_injective_text_map.
+Print Assumptions p8_h9_injective_text_map_can_invalidate_distinct_fields.
