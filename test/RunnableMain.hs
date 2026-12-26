@@ -3934,9 +3934,9 @@ closedBilinearDifferenceExpansion = all check supportedCompilerTargets
       ["define i32 @main() {", "entry:"]
         ++ zipWith (\i v -> "  %n1b" <> i <> " = add i32 0, " <> v)
              ["0","1","2","3"] [a,b,c,d]
-    factoredRows a b c d left right = prefix a b c d ++
-      [ "  %n1b4 = sub i32 " <> left
-      , "  %n1b5 = sub i32 " <> right
+    factoredRows a b c d lhs rhs = prefix a b c d ++
+      [ "  %n1b4 = sub i32 " <> lhs
+      , "  %n1b5 = sub i32 " <> rhs
       , "  %n1b6 = mul i32 %n1b4, %n1b5"
       , "  ret i32 %n1b6", "}" ]
     left = "%n1b0, %n1b1"
