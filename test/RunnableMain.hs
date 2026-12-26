@@ -97,6 +97,7 @@ main = do
     , test "closed U32 checked multiplication association preserves the reached product boundary" closedMultiplicationAssociationBoundary
     , test "closed U32 mixed additive regrouping distinguishes both intermediate range boundaries" closedMixedAdditiveRegrouping
     , test "closed U32 zero-factor subtraction distinguishes distribution from checked factorization" closedZeroFactorSubtraction
+    , test "closed U32 difference of squares retains checked factors and ordered equal roots" closedDifferenceOfSquares
     , test "closed U32 multiplication admits the exact last quotient and refuses the next before repair" closedProductQuotientBoundary
     , test "closed U32 rejects equal-result arithmetic operator substitution in all evidence layers" closedEqualResultOperatorReplay
     , test "closed U32 admits exact additive complements and refuses one-step repaired range failures" closedAdditiveThresholds
@@ -3235,6 +3236,100 @@ closedZeroFactorSubtraction = all check supportedCompilerTargets
           refusal "s3:rLG" (extent 22 25 83 86) (extent 23 24 84 85))
       , (fixture "1" lower "z*a-z*b",
           refusal "s3:r" (extent 21 28 82 89) (extent 24 25 85 86)) ]
+    accepts target (source,value,expectedRows) =
+      case (compileRunnableForTarget target file source,compileN1BForTarget target file source) of
+        (Right one,Right checked) -> arithResult value one
+          && verifyRunnableSourceProjection file source (runnableSystemsArtifact one) == Right ()
+          && drop 2 (Text.lines (n1bLLVMText checked)) == expectedRows
+          && verifyN1BRaw target file source (n1bRaw checked) == Right checked
+        _ -> False
+    check target =
+      case (compileRunnableForTarget target file first,compileN1BForTarget target file first,
+            compileRunnableForTarget target file second,compileN1BForTarget target file second) of
+        (Right one,Right oneSSA,Right two,Right twoSSA) ->
+          let original = runnableSystemsArtifact one
+              alternate = runnableSystemsArtifact two
+              rejects (source,expected) =
+                compileRunnableForTarget target file source == Left expected
+                  && verifyRunnableSourceProjection file source original == Left expected
+                  && compileN1BForTarget target file source == Left expected
+                  && verifyN1BRaw target file source (n1bRaw oneSSA) == Left expected
+          in all (accepts target) positive && all rejects negative
+            && systemsArtifactProgram original == systemsArtifactProgram alternate
+            && verifyRunnableSourceProjection file first alternate ==
+                 Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+            && case (n1bRaw oneSSA,n1bRaw twoSSA) of
+              (N1BRaw tag graph _ _ [src,_,_,_],
+               N1BRaw otherTag otherGraph otherLLVM otherText [otherSrc,g,m,t]) ->
+                tag == otherTag && src /= otherSrc && graph /= otherGraph
+                  && verifyN1BRaw target file first
+                       (N1BRaw tag otherGraph otherLLVM otherText [src,g,m,t]) ==
+                       Left (RunnableClosedUIntError
+                         (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+              _ -> False
+        _ -> False
+
+
+-- Factoring a difference of squares is not a generally defined U32
+-- rewrite: the squared operands may overflow even though both factors
+-- and their product fit. A computed zero difference cannot suppress an
+-- overflowing sum. At equality the two square roots must remain distinct.
+closedDifferenceOfSquares :: Bool
+closedDifferenceOfSquares = all check supportedCompilerTargets
+  where
+    file = "closed-difference-of-squares.phil"
+    small = "65535"
+    large = "65536"
+    maximumWord = "4294967295"
+    pad = Text.justifyRight 10 '0'
+    fixture a b expression = arithSource
+      ("let a=" <> pad a <> "; let b=" <> pad b <> "; return " <> expression <> ";")
+    first = fixture small small "a*a-b*b"
+    second = fixture small small "b*b-a*a"
+    ssa a b instructions =
+      [ "define i32 @main() {", "entry:"
+      , "  %n1b0 = add i32 0, " <> a
+      , "  %n1b1 = add i32 0, " <> b
+      ] ++ instructions ++ ["  ret i32 %n1b4", "}"]
+    squares l r =
+      [ "  %n1b2 = mul i32 " <> l <> ", " <> l
+      , "  %n1b3 = mul i32 " <> r <> ", " <> r
+      , "  %n1b4 = sub i32 %n1b2, %n1b3" ]
+    factors l r =
+      [ "  %n1b2 = sub i32 " <> l <> ", " <> r
+      , "  %n1b3 = add i32 " <> l <> ", " <> r
+      , "  %n1b4 = mul i32 %n1b2, %n1b3" ]
+    aReg = "%n1b0"
+    bReg = "%n1b1"
+    positive =
+      [ (first,0,ssa small small (squares aReg bReg))
+      , (second,0,ssa small small (squares bReg aReg))
+      , (fixture small small "(a-b)*(a+b)",0,ssa small small (factors aReg bReg))
+      , (fixture large small "(a-b)*(a+b)",131071,ssa large small (factors aReg bReg))
+      , (fixture large large "(a-b)*(a+b)",0,ssa large large (factors aReg bReg))
+      , (fixture small "65534" "a*a-b*b",131069,ssa small "65534" (squares aReg bReg))
+      , (fixture small "65534" "(a-b)*(a+b)",131069,ssa small "65534" (factors aReg bReg)) ]
+    extent i j start end = UIntExtent i j start end start end
+    refusal site whole operator op lhs rhs result = RunnableClosedUIntError
+      (ClosedUIntOperation site whole operator op lhs rhs result
+        (ClosedUIntResultOutOfRange 32 result))
+    leftSquare = refusal "s2:rL" (extent 16 19 73 76) (extent 17 18 74 75)
+      ClosedUIntMultiply 65536 65536 4294967296
+    rightSquare = refusal "s2:rR" (extent 20 23 77 80) (extent 21 22 78 79)
+      ClosedUIntMultiply 65536 65536 4294967296
+    negative =
+      [ (fixture large small "a*a-b*b",leftSquare)
+      , (fixture large small "b*b-a*a",rightSquare)
+      , (fixture large large "a*a-b*b",leftSquare)
+      , (fixture large small "(b-a)*(b+a)",
+          refusal "s2:rLG" (extent 17 20 74 77) (extent 18 19 75 76)
+            ClosedUIntSubtract 65535 65536 (-1))
+      , (fixture maximumWord maximumWord "(a-b)*(a+b)",
+          refusal "s2:rRG" (extent 23 26 80 83) (extent 24 25 81 82)
+            ClosedUIntAdd 4294967295 4294967295 8589934590)
+      , (fixture maximumWord maximumWord "(a+b)*(a-b)",
+          refusal "s2:rLG" (extent 17 20 74 77) (extent 18 19 75 76)
+            ClosedUIntAdd 4294967295 4294967295 8589934590) ]
     accepts target (source,value,expectedRows) =
       case (compileRunnableForTarget target file source,compileN1BForTarget target file source) of
         (Right one,Right checked) -> arithResult value one
