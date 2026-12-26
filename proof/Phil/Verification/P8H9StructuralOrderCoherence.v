@@ -3681,3 +3681,139 @@ Print Assumptions p8_h9_valid_members_all_text_valid.
 Print Assumptions p8_h9_valid_fields_all_text_valid.
 Print Assumptions p8_h9_normalize_refuses_malformed_text.
 Print Assumptions p8_h9_normalize_text_inventory_keeps_repeated_non_ascii.
+
+Section P8H9NormalizationDomainFactors.
+
+(* Separate text acceptance from the recursive uniqueness obligations.
+   Only unordered siblings are compared modulo rearrangement. Record keys
+   remain attached to their values and are compared for exact equality. *)
+Fixpoint p8_h9_collision_free_form (f : P8D2Form) : Prop :=
+  match f with
+  | P8D2Atom _ => True
+  | P8D2Ordered xs => p8_h9_collision_free_members xs
+  | P8D2Unordered xs =>
+      p8_h9_collision_free_members xs /\
+      StronglySorted (fun x y => ~ p8_h9_rearranged x y)
+        (p8_h9_normalizer_members xs)
+  | P8D2Record xs =>
+      p8_h9_collision_free_fields xs /\
+      NoDup (map fst (p8_h9_normalizer_fields xs))
+  end
+with p8_h9_collision_free_members (xs : P8D2Forms) : Prop :=
+  match xs with
+  | P8D2Nil => True
+  | P8D2Cons x tail =>
+      p8_h9_collision_free_form x /\ p8_h9_collision_free_members tail
+  end
+with p8_h9_collision_free_fields (xs : P8D2Fields) : Prop :=
+  match xs with
+  | P8D2FieldNil => True
+  | P8D2FieldCons _ x tail =>
+      p8_h9_collision_free_form x /\ p8_h9_collision_free_fields tail
+  end.
+
+Fixpoint p8_h9_normalizable_form_factors (f : P8D2Form) {struct f} :
+  p8_h9_normalizable_form f <->
+  p8_h9_all_text_valid f /\ p8_h9_collision_free_form f
+with p8_h9_normalizable_members_factors (xs : P8D2Forms) {struct xs} :
+  p8_h9_normalizable_children xs <->
+  p8_h9_all_member_text_valid xs /\ p8_h9_collision_free_members xs
+with p8_h9_normalizable_fields_factors (xs : P8D2Fields) {struct xs} :
+  p8_h9_normalizable_values xs <->
+  p8_h9_all_field_text_valid xs /\ p8_h9_collision_free_fields xs.
+Proof.
+  - destruct f as [bytes|xs|xs|xs].
+    + unfold p8_h9_all_text_valid. cbn. rewrite Forall_cons_iff.
+      split; [intro Valid; repeat constructor; exact Valid|tauto].
+    + exact (p8_h9_normalizable_members_factors xs).
+    + unfold p8_h9_all_text_valid.
+      change (p8_h9_normalizable_children xs /\
+        StronglySorted (fun x y => ~ p8_h9_rearranged x y)
+          (p8_h9_normalizer_members xs) <->
+        p8_h9_all_member_text_valid xs /\
+        (p8_h9_collision_free_members xs /\
+          StronglySorted (fun x y => ~ p8_h9_rearranged x y)
+            (p8_h9_normalizer_members xs))).
+      rewrite (p8_h9_normalizable_members_factors xs). tauto.
+    + unfold p8_h9_all_text_valid.
+      change (p8_h9_normalizable_values xs /\
+        NoDup (map fst (p8_h9_normalizer_fields xs)) <->
+        p8_h9_all_field_text_valid xs /\
+        (p8_h9_collision_free_fields xs /\
+          NoDup (map fst (p8_h9_normalizer_fields xs)))).
+      rewrite (p8_h9_normalizable_fields_factors xs). tauto.
+  - destruct xs as [|x tail].
+    + split; [intro; split; constructor|intro; exact I].
+    + unfold p8_h9_all_member_text_valid at 1.
+      cbn.
+      rewrite Forall_app.
+      change (p8_h9_normalizable_form x /\ p8_h9_normalizable_children tail <->
+        (p8_h9_all_text_valid x /\ p8_h9_all_member_text_valid tail) /\
+        (p8_h9_collision_free_form x /\ p8_h9_collision_free_members tail)).
+      rewrite (p8_h9_normalizable_form_factors x),
+        (p8_h9_normalizable_members_factors tail). tauto.
+  - destruct xs as [|key x tail].
+    + split; [intro; split; constructor|intro; exact I].
+    + unfold p8_h9_all_field_text_valid at 1.
+      cbn.
+      rewrite Forall_cons_iff, Forall_app.
+      change (p8_d2_text_valid key = true /\ p8_h9_normalizable_form x /\
+        p8_h9_normalizable_values tail <->
+        (p8_d2_text_valid key = true /\
+          p8_h9_all_text_valid x /\ p8_h9_all_field_text_valid tail) /\
+        (p8_h9_collision_free_form x /\ p8_h9_collision_free_fields tail)).
+      rewrite (p8_h9_normalizable_form_factors x),
+        (p8_h9_normalizable_fields_factors tail). tauto.
+Qed.
+
+Theorem p8_h9_normalize_refusal_on_valid_text : forall f,
+  p8_h9_all_text_valid f ->
+  (p8_h9_normalize_form f = None <-> ~ p8_h9_collision_free_form f).
+Proof.
+  intros f Text. rewrite p8_h9_normalize_refusal_iff,
+    p8_h9_normalizable_form_factors. tauto.
+Qed.
+
+Example p8_h9_normalize_refuses_collision_with_valid_prefix_keys :
+  let key := [195; 169] in
+  let extended_key := [195; 169; 0] in
+  let a := P8D2Atom key in
+  let b := P8D2Atom extended_key in
+  let left := P8D2Unordered (P8D2Cons a (P8D2Cons b P8D2Nil)) in
+  let right := P8D2Unordered (P8D2Cons b (P8D2Cons a P8D2Nil)) in
+  let form := P8D2Record (P8D2FieldCons key
+    (P8D2Unordered (P8D2Cons left (P8D2Cons right P8D2Nil)))
+    (P8D2FieldCons extended_key b P8D2FieldNil)) in
+  p8_h9_all_text_valid form /\ ~ p8_h9_collision_free_form form /\
+  p8_h9_normalize_form form = None.
+Proof.
+  cbv zeta.
+  split; [unfold p8_h9_all_text_valid; cbn; repeat constructor|].
+  split; [|reflexivity].
+  cbn. intros [[[_ Distinct] _] _].
+  inversion Distinct as [|head tail Tail Fresh].
+  apply (Forall_inv Fresh).
+  apply p8_h9_rearranged_unordered_permutation. cbn. apply perm_swap.
+Qed.
+
+Example p8_h9_normalize_refuses_malformed_without_collision :
+  let form := P8D2Record (P8D2FieldCons [195; 169]
+    (P8D2Ordered (P8D2Cons (P8D2Atom [195]) P8D2Nil)) P8D2FieldNil) in
+  p8_h9_collision_free_form form /\ ~ p8_h9_all_text_valid form /\
+  p8_h9_normalize_form form = None.
+Proof.
+  cbv zeta. split.
+  - cbn. repeat constructor. tauto.
+  - split; [|reflexivity].
+    unfold p8_h9_all_text_valid. cbn. intro Valid.
+    apply Forall_inv_tail, Forall_inv in Valid. discriminate.
+Qed.
+
+End P8H9NormalizationDomainFactors.
+
+Print Assumptions p8_h9_normalizable_form_factors.
+Print Assumptions p8_h9_normalizable_members_factors.
+Print Assumptions p8_h9_normalizable_fields_factors.
+Print Assumptions p8_h9_normalize_refusal_on_valid_text.
+Print Assumptions p8_h9_normalize_refuses_collision_with_valid_prefix_keys.
+Print Assumptions p8_h9_normalize_refuses_malformed_without_collision.
