@@ -60,3 +60,7 @@ proof/Phil/Surface/ClosedU32ReadDependencies.v
 proof/Phil/Surface/ClosedU32ObservationFrontier.v
 proof/Phil/Surface/ClosedU32ReachableRefusal.v
 proof/Phil/Surface/ClosedU32RefusalFocus.v
+proof/Phil/Surface/ClosedU32RefusalReplacement.v
+proof/Phil/Surface/ClosedU32RepairOrder.v
+proof/Phil/Surface/ClosedU32RepairEvents.v
+proof/Phil/Surface/ClosedU32SkippedEdit.v
