@@ -98,6 +98,7 @@ main = do
     , test "closed U32 mixed additive regrouping distinguishes both intermediate range boundaries" closedMixedAdditiveRegrouping
     , test "closed U32 zero-factor subtraction distinguishes distribution from checked factorization" closedZeroFactorSubtraction
     , test "closed U32 difference of squares retains checked factors and ordered equal roots" closedDifferenceOfSquares
+    , test "closed U32 telescoping differences still check each intermediate" closedTelescopingDifferences
     , test "closed U32 multiplication admits the exact last quotient and refuses the next before repair" closedProductQuotientBoundary
     , test "closed U32 rejects equal-result arithmetic operator substitution in all evidence layers" closedEqualResultOperatorReplay
     , test "closed U32 admits exact additive complements and refuses one-step repaired range failures" closedAdditiveThresholds
@@ -3334,6 +3335,87 @@ closedDifferenceOfSquares = all check supportedCompilerTargets
       case (compileRunnableForTarget target file source,compileN1BForTarget target file source) of
         (Right one,Right checked) -> arithResult value one
           && verifyRunnableSourceProjection file source (runnableSystemsArtifact one) == Right ()
+          && drop 2 (Text.lines (n1bLLVMText checked)) == expectedRows
+          && verifyN1BRaw target file source (n1bRaw checked) == Right checked
+        _ -> False
+    check target =
+      case (compileRunnableForTarget target file first,compileN1BForTarget target file first,
+            compileRunnableForTarget target file second,compileN1BForTarget target file second) of
+        (Right one,Right oneSSA,Right two,Right twoSSA) ->
+          let original = runnableSystemsArtifact one
+              alternate = runnableSystemsArtifact two
+              rejects (source,expected) =
+                compileRunnableForTarget target file source == Left expected
+                  && verifyRunnableSourceProjection file source original == Left expected
+                  && compileN1BForTarget target file source == Left expected
+                  && verifyN1BRaw target file source (n1bRaw oneSSA) == Left expected
+          in all (accepts target) positive && all rejects negative
+            && systemsArtifactProgram original == systemsArtifactProgram alternate
+            && verifyRunnableSourceProjection file first alternate ==
+                 Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+            && case (n1bRaw oneSSA,n1bRaw twoSSA) of
+              (N1BRaw tag graph _ _ [src,_,_,_],
+               N1BRaw otherTag otherGraph otherLLVM otherText [otherSrc,g,m,t]) ->
+                tag == otherTag && src /= otherSrc && graph /= otherGraph
+                  && verifyN1BRaw target file first
+                       (N1BRaw tag otherGraph otherLLVM otherText [src,g,m,t]) ==
+                       Left (RunnableClosedUIntError
+                         (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+              _ -> False
+        _ -> False
+
+-- Telescoping differences preserve the mathematical endpoint result only
+-- when the middle value is between the endpoints. Checked U32 must reject
+-- either underflow even if the simplified endpoint subtraction would fit.
+-- Equal middle/end binders are independently named, not interchangeable.
+closedTelescopingDifferences :: Bool
+closedTelescopingDifferences = all check supportedCompilerTargets
+  where
+    file = "closed-telescoping-differences.phil"
+    fixture a b c expression = arithSource
+      ("let a=" <> pad a <> "; let b=" <> pad b <> "; let c=" <> pad c
+        <> "; return " <> expression <> ";")
+    pad = Text.justifyRight 10 '0'
+    maximumWord = "4294967295"
+    flat = "(a-b)+(b-c)"
+    swapped = "(a-c)+(c-b)"
+    first = fixture maximumWord "0" "0" flat
+    second = fixture maximumWord "0" "0" swapped
+    prefix a b c =
+      [ "define i32 @main() {", "entry:"
+      , "  %n1b0 = add i32 0, " <> a
+      , "  %n1b1 = add i32 0, " <> b
+      , "  %n1b2 = add i32 0, " <> c ]
+    ssa a b c middle endpoint = prefix a b c ++
+      [ "  %n1b3 = sub i32 %n1b0, " <> middle
+      , "  %n1b4 = sub i32 " <> middle <> ", " <> endpoint
+      , "  %n1b5 = add i32 %n1b3, %n1b4"
+      , "  ret i32 %n1b5", "}" ]
+    simplified a b c = prefix a b c ++
+      [ "  %n1b3 = sub i32 %n1b0, %n1b2", "  ret i32 %n1b3", "}" ]
+    positive =
+      [ (first,4294967295,ssa maximumWord "0" "0" "%n1b1" "%n1b2")
+      , (second,4294967295,ssa maximumWord "0" "0" "%n1b2" "%n1b1")
+      , (fixture maximumWord "2147483648" "0" flat,4294967295,
+          ssa maximumWord "2147483648" "0" "%n1b1" "%n1b2")
+      , (fixture "10" "11" "9" "a-c",1,simplified "10" "11" "9")
+      , (fixture "10" "8" "9" "a-c",1,simplified "10" "8" "9")
+      , (fixture "10" "9" "9" flat,1,ssa "10" "9" "9" "%n1b1" "%n1b2") ]
+    extent i j start end = UIntExtent i j start end start end
+    refusal site whole operator lhs rhs = RunnableClosedUIntError
+      (ClosedUIntOperation site whole operator ClosedUIntSubtract lhs rhs (lhs-rhs)
+        (ClosedUIntResultOutOfRange 32 (lhs-rhs)))
+    leftUnderflow = refusal "s3:rLG" (extent 22 25 92 95) (extent 23 24 93 94)
+    rightUnderflow = refusal "s3:rRG" (extent 28 31 98 101) (extent 29 30 99 100)
+    negative =
+      [ (fixture "10" "11" "9" flat,leftUnderflow 10 11)
+      , (fixture "10" "8" "9" flat,rightUnderflow 8 9)
+      , (fixture "8" "9" "10" flat,leftUnderflow 8 9)
+      , (fixture "8" "9" "10" "(b-c)+(a-b)",leftUnderflow 9 10) ]
+    accepts target (source,value,expectedRows) =
+      case (compileRunnableForTarget target file source, compileN1BForTarget target file source) of
+        (Right runnable,Right checked) -> arithResult value runnable
+          && verifyRunnableSourceProjection file source (runnableSystemsArtifact runnable) == Right ()
           && drop 2 (Text.lines (n1bLLVMText checked)) == expectedRows
           && verifyN1BRaw target file source (n1bRaw checked) == Right checked
         _ -> False
