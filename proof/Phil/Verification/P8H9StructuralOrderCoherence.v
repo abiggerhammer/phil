@@ -2370,3 +2370,134 @@ Print Assumptions p8_h9_normalizable_non_ascii_prefix_keys_and_ordered_repetitio
 Print Assumptions p8_h9_normalizable_rejects_rearranged_nested_members.
 
 End P8H9NormalizationDomain.
+
+Section P8H9CanonicalComparison.
+
+(* Compare the unique valid representatives of normalizable D2 forms. *)
+Definition p8_h9_compare_normalized (left right : P8D2Form) :
+  option comparison :=
+  match p8_h9_normalize_form left, p8_h9_normalize_form right with
+  | Some x, Some y => Some (p8_d2_compare_form x y)
+  | _, _ => None
+  end.
+
+Theorem p8_h9_compare_normalized_domain : forall left right,
+  (exists order, p8_h9_compare_normalized left right = Some order) <->
+  p8_h9_normalizable_form left /\ p8_h9_normalizable_form right.
+Proof.
+  intros left right. unfold p8_h9_compare_normalized.
+  rewrite <- (p8_h9_normalize_form_domain left),
+    <- (p8_h9_normalize_form_domain right).
+  destruct (p8_h9_normalize_form left), (p8_h9_normalize_form right);
+    split.
+  all: first
+    [ solve [intros [order H]; discriminate H]
+    | solve [intros [[x H] _]; discriminate H]
+    | solve [intros [_ [y H]]; discriminate H]
+    | solve [intros _; split; eexists; reflexivity]
+    | solve [intros _; eexists; reflexivity] ].
+Qed.
+
+Theorem p8_h9_compare_normalized_refusal : forall left right,
+  p8_h9_compare_normalized left right = None <->
+  ~ (p8_h9_normalizable_form left /\ p8_h9_normalizable_form right).
+Proof.
+  intros left right. rewrite <- p8_h9_compare_normalized_domain.
+  destruct (p8_h9_compare_normalized left right); split.
+  - discriminate.
+  - intros NoOrder. exfalso. apply NoOrder. eexists. reflexivity.
+  - intros _ [order H]. discriminate H.
+  - reflexivity.
+Qed.
+
+Theorem p8_h9_compare_normalized_rearranged : forall left left' right right',
+  p8_h9_rearranged left left' -> p8_h9_rearranged right right' ->
+  p8_h9_compare_normalized left right = p8_h9_compare_normalized left' right'.
+Proof.
+  intros left left' right right' Left Right.
+  unfold p8_h9_compare_normalized.
+  now rewrite (p8_h9_normalize_rearranged _ _ Left),
+    (p8_h9_normalize_rearranged _ _ Right).
+Qed.
+
+Theorem p8_h9_compare_normalized_valid : forall left right,
+  p8_d2_valid_form left = true -> p8_d2_valid_form right = true ->
+  p8_h9_compare_normalized left right = Some (p8_d2_compare_form left right).
+Proof.
+  intros left right Left Right. unfold p8_h9_compare_normalized.
+  now rewrite (p8_h9_normalize_form_fixed _ Left),
+    (p8_h9_normalize_form_fixed _ Right).
+Qed.
+
+Theorem p8_h9_compare_normalized_eq_iff : forall left right,
+  p8_h9_compare_normalized left right = Some Eq <->
+  p8_h9_normalizable_form left /\ p8_h9_rearranged left right.
+Proof.
+  intros left right. unfold p8_h9_compare_normalized.
+  rewrite <- (p8_h9_normalize_form_domain left).
+  destruct (p8_h9_normalize_form left) as [x|] eqn:Left.
+  - rewrite <- (p8_h9_normalize_result_iff_rearranged _ _ _ Left).
+    split.
+    + destruct (p8_h9_normalize_form right) as [y|]; [|discriminate].
+      intros H. injection H as Compare.
+      apply p8_h9_compare_form_eq_reflect in Compare. subst y.
+      split; [eexists |]; reflexivity.
+    + intros [_ Right]. now rewrite Right, p8_h9_compare_form_reflexive.
+  - split; [discriminate | intros [[x H] _]; discriminate H].
+Qed.
+
+Theorem p8_h9_compare_normalized_reversal : forall left right,
+  p8_h9_compare_normalized left right =
+    option_map p8_h9_reverse_compare (p8_h9_compare_normalized right left).
+Proof.
+  intros left right. unfold p8_h9_compare_normalized.
+  destruct (p8_h9_normalize_form left), (p8_h9_normalize_form right);
+    cbn; try reflexivity.
+  now rewrite p8_h9_compare_form_reversal.
+Qed.
+
+Theorem p8_h9_compare_normalized_lt_transitive : forall left middle right,
+  p8_h9_compare_normalized left middle = Some Lt ->
+  p8_h9_compare_normalized middle right = Some Lt ->
+  p8_h9_compare_normalized left right = Some Lt.
+Proof.
+  intros left middle right. unfold p8_h9_compare_normalized.
+  destruct (p8_h9_normalize_form left), (p8_h9_normalize_form middle),
+    (p8_h9_normalize_form right); try (intros; discriminate).
+  intros First Second. injection First as First. injection Second as Second.
+  f_equal. eapply p8_h9_compare_form_lt_transitive; eassumption.
+Qed.
+
+Example p8_h9_compare_normalized_nested_prefix :
+  let a := P8D2Atom [195; 169] in
+  let b := P8D2Atom [195; 169; 0] in
+  let wrap xs := P8D2Record
+    (P8D2FieldCons [240; 144; 128; 128] xs P8D2FieldNil) in
+  let ab := P8D2Cons a (P8D2Cons b P8D2Nil) in
+  let ba := P8D2Cons b (P8D2Cons a P8D2Nil) in
+  p8_h9_compare_normalized (wrap (P8D2Unordered ab))
+    (wrap (P8D2Unordered ba)) = Some Eq /\
+  p8_h9_compare_normalized (wrap (P8D2Ordered ab))
+    (wrap (P8D2Ordered ba)) = Some Lt.
+Proof. split; reflexivity. Qed.
+
+Example p8_h9_compare_normalized_refuses_duplicate_class :
+  let a := P8D2Atom [195; 169] in
+  let b := P8D2Atom [195; 169; 0] in
+  let ab := P8D2Unordered (P8D2Cons a (P8D2Cons b P8D2Nil)) in
+  let ba := P8D2Unordered (P8D2Cons b (P8D2Cons a P8D2Nil)) in
+  let duplicate := P8D2Unordered (P8D2Cons ab (P8D2Cons ba P8D2Nil)) in
+  p8_h9_compare_normalized duplicate duplicate = None.
+Proof. reflexivity. Qed.
+
+Print Assumptions p8_h9_compare_normalized_domain.
+Print Assumptions p8_h9_compare_normalized_refusal.
+Print Assumptions p8_h9_compare_normalized_rearranged.
+Print Assumptions p8_h9_compare_normalized_valid.
+Print Assumptions p8_h9_compare_normalized_eq_iff.
+Print Assumptions p8_h9_compare_normalized_reversal.
+Print Assumptions p8_h9_compare_normalized_lt_transitive.
+Print Assumptions p8_h9_compare_normalized_nested_prefix.
+Print Assumptions p8_h9_compare_normalized_refuses_duplicate_class.
+
+End P8H9CanonicalComparison.
