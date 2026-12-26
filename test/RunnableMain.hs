@@ -103,6 +103,7 @@ main = do
     , test "closed U32 retains both repeated maximum products and their exact refusal sites" closedRepeatedProductOccurrences
     , test "closed U32 preserves checked intermediates across distributive arithmetic" closedDistributiveIntermediates
     , test "closed U32 preserves subtraction association at the exact zero boundary" closedSubtractionAssociationBoundary
+    , test "closed U32 duplicate repair preserves the old lexical environment and checks the reached RHS" closedDuplicateRepairEnvironment
     , test "closed U32 parse guidance preserves accepted syntax and typed refusals" closedParseGuidance
     , test "closed U32 rejects unsupported headers and multiple components" closedHeaderRefusals
     , test "same-result legacy and arithmetic artifacts cannot cross the source route gate" closedSwapRefusals
@@ -2837,3 +2838,91 @@ closedDistributiveIntermediates = all check supportedCompilerTargets
                        (N1BRaw tag otherGraph otherLLVM otherText [src,g,m,t]) == ssaRefusal
               _ -> False
         _ -> False
+
+
+-- Renaming only the occupied fourth binder exposes its RHS in the original
+-- environment. The previous alias c still points to a, not the fresh d or
+-- the distinct, equal-valued b. A duplicate guard must precede even an
+-- overflowing RHS; repairing only that guard must expose the exact left
+-- addition, despite the compensating subtraction and the later return.
+closedDuplicateRepairEnvironment :: Bool
+closedDuplicateRepairEnvironment = all check supportedCompilerTargets
+  where
+    file = "closed-duplicate-repair-environment.phil"
+    fixture binder rhs = arithSource
+      ("let a=4294967295; let b=4294967295; let c=(a); let " <> binder
+        <> "=" <> rhs <> "; return d-b;")
+    good = fixture "d" "(c-1)+1"
+    alternateSource = fixture "d" "(b-1)+1"
+    expectedSSA root =
+      [ "define i32 @main() {", "entry:"
+      , "  %n1b0 = add i32 0, 4294967295"
+      , "  %n1b1 = add i32 0, 4294967295"
+      , "  %n1b2 = add i32 0, 1"
+      , "  %n1b3 = sub i32 " <> root <> ", %n1b2"
+      , "  %n1b4 = add i32 0, 1"
+      , "  %n1b5 = add i32 %n1b3, %n1b4"
+      , "  %n1b6 = sub i32 %n1b5, %n1b1"
+      , "  ret i32 %n1b6", "}"
+      ]
+    overflow = ClosedUIntOperation "s3:rLG"
+      (UIntExtent 26 29 84 87 84 87) (UIntExtent 27 28 85 86 85 86)
+      ClosedUIntAdd 4294967295 1 4294967296 (ClosedUIntResultOutOfRange 32 4294967296)
+    negative =
+      [ (fixture "c" "(c-1)+1", ClosedUIntDuplicate "c")
+      , (fixture "c" "(c+1)-1", ClosedUIntDuplicate "c")
+      , (fixture "d" "(c+1)-1", overflow)
+      , (fixture "d" "(b+1)-1", overflow)
+      ]
+    use name binder rhs root = testRow 9 ("N",
+      ["s3:rLGL","26,27,84,85,84,85",name,binder,rhs,root,"32","4294967295"])
+    oldAlias = use "c" "b2:16" "s2:r" "source.value.a"
+    oldRoot = use "a" "b0:6" "s0:r" "source.value.a"
+    equalRoot = use "b" "b1:11" "s1:r" "source.value.b"
+    prior = testRow 8 ("L",["2","15,22,66,77,66,77","b2:16","16,17,70,71,70,71",
+      "c","s2:r","alias","source.value.a","b0:6","32","4294967295"])
+    fresh = testRow 15 ("L",["3","22,33,77,92,77,92","b3:23","23,24,81,82,81,82",
+      "d","s3:r","define","source.value.d","","32","4294967295"])
+    rows = stageTraceRelation . systemsArtifactStageContract
+    replace row = rebindStage (\stage -> stage
+      {stageTraceRelation = take 9 (stageTraceRelation stage) ++ [row]
+        ++ drop 10 (stageTraceRelation stage)})
+    projectionRefusal = Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+    ssaRefusal = Left (RunnableClosedUIntError
+      (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+    check target = case (compileRunnableForTarget target file good,
+                          compileRunnableForTarget target file alternateSource,
+                          compileN1BForTarget target file good,
+                          compileN1BForTarget target file alternateSource) of
+      (Right one,Right two,Right oneSSA,Right twoSSA) ->
+        let original = runnableSystemsArtifact one
+            alternate = runnableSystemsArtifact two
+            refuses (source,detail) =
+              let expected = RunnableClosedUIntError detail
+              in compileRunnableForTarget target file source == Left expected
+                && verifyRunnableSourceProjection file source original == Left expected
+                && compileN1BForTarget target file source == Left expected
+                && verifyN1BRaw target file source (n1bRaw oneSSA) == Left expected
+        in arithResult 0 one && arithResult 0 two
+          && systemsArtifactProgram original == systemsArtifactProgram alternate
+          && all (\artifact -> take 1 (drop 8 (rows artifact)) == [prior]
+               && take 1 (drop 15 (rows artifact)) == [fresh]) [original,alternate]
+          && take 1 (drop 9 (rows original)) == [oldAlias]
+          && take 1 (drop 9 (rows alternate)) == [equalRoot]
+          && verifyRunnableSourceProjection file good original == Right ()
+          && verifyRunnableSourceProjection file alternateSource alternate == Right ()
+          && all (\bad -> verifyRunnableSourceProjection file good (replace bad original)
+                == projectionRefusal) [oldRoot,equalRoot]
+          && drop 2 (Text.lines (n1bLLVMText oneSSA)) == expectedSSA "%n1b0"
+          && drop 2 (Text.lines (n1bLLVMText twoSSA)) == expectedSSA "%n1b1"
+          && verifyN1BRaw target file good (n1bRaw oneSSA) == Right oneSSA
+          && verifyN1BRaw target file alternateSource (n1bRaw twoSSA) == Right twoSSA
+          && all refuses negative
+          && case (n1bRaw oneSSA,n1bRaw twoSSA) of
+            (N1BRaw tag graph _ _ [src,_,_,_],
+             N1BRaw otherTag otherGraph otherLLVM otherText [otherSrc,g,m,t]) ->
+              tag == otherTag && src /= otherSrc && graph /= otherGraph
+                && verifyN1BRaw target file good
+                     (N1BRaw tag otherGraph otherLLVM otherText [src,g,m,t]) == ssaRefusal
+            _ -> False
+      _ -> False
