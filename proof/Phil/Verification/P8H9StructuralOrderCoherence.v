@@ -2154,3 +2154,219 @@ Print Assumptions p8_h9_normalize_rearranged_nested_record.
 Print Assumptions p8_h9_normalize_ordered_positions_cannot_be_rearranged.
 
 End P8H9NormalizationEquivalence.
+
+Section P8H9NormalizationDomain.
+
+(* A declarative domain on the original input. Unordered members must be
+   distinct modulo rearrangement, while record keys must be distinct as bytes.
+   Neither condition depends on the output of the normalizer. *)
+Fixpoint p8_h9_normalizable_form (f : P8D2Form) : Prop :=
+  match f with
+  | P8D2Atom bytes => p8_d2_text_valid bytes = true
+  | P8D2Ordered xs => p8_h9_normalizable_children xs
+  | P8D2Unordered xs =>
+      p8_h9_normalizable_children xs /\
+      StronglySorted (fun x y => ~ p8_h9_rearranged x y)
+        (p8_h9_normalizer_members xs)
+  | P8D2Record xs =>
+      p8_h9_normalizable_values xs /\
+      NoDup (map fst (p8_h9_normalizer_fields xs))
+  end
+with p8_h9_normalizable_children (xs : P8D2Forms) : Prop :=
+  match xs with
+  | P8D2Nil => True
+  | P8D2Cons x tail =>
+      p8_h9_normalizable_form x /\ p8_h9_normalizable_children tail
+  end
+with p8_h9_normalizable_values (xs : P8D2Fields) : Prop :=
+  match xs with
+  | P8D2FieldNil => True
+  | P8D2FieldCons key x tail =>
+      p8_d2_text_valid key = true /\ p8_h9_normalizable_form x /\
+      p8_h9_normalizable_values tail
+  end.
+
+Local Lemma p8_h9_normalize_children_pointwise : forall xs ys,
+  p8_h9_normalize_children xs = Some ys ->
+  Forall2 (fun x y => p8_h9_normalize_form x = Some y)
+    (p8_h9_normalizer_members xs) (p8_h9_normalizer_members ys).
+Proof.
+  induction xs as [|x tail IH]; intros ys Success; cbn in Success.
+  - inversion Success. constructor.
+  - destruct (p8_h9_normalize_form x) as [y|] eqn:Head; [|discriminate].
+    destruct (p8_h9_normalize_children tail) as [rest|] eqn:Tail;
+      [|discriminate].
+    inversion Success; subst ys. constructor; [exact Head|].
+    now apply IH.
+Qed.
+
+Local Lemma p8_h9_normalized_member_absent : forall xs ys,
+  Forall2 (fun x y => p8_h9_normalize_form x = Some y) xs ys ->
+  forall x y, p8_h9_normalize_form x = Some y ->
+    (Forall (fun later => ~ p8_h9_rearranged x later) xs <-> ~ In y ys).
+Proof.
+  intros xs ys Pointwise.
+  induction Pointwise as [|z w zs ws Head Tail IH]; intros x y Normal.
+  - cbn. split; intro; [tauto|constructor].
+  - assert (p8_h9_rearranged x z <-> w = y) as Same.
+    { rewrite <- (p8_h9_normalize_result_iff_rearranged x z y Normal), Head.
+      split; [now intros [=]|now intros ->]. }
+    rewrite Forall_cons_iff, Same, (IH x y Normal). cbn. tauto.
+Qed.
+
+Local Lemma p8_h9_normalized_members_distinct : forall xs ys,
+  Forall2 (fun x y => p8_h9_normalize_form x = Some y) xs ys ->
+  (NoDup ys <-> StronglySorted (fun x y => ~ p8_h9_rearranged x y) xs).
+Proof.
+  intros xs ys Pointwise.
+  induction Pointwise as [|x y xs ys Head Tail IH].
+  - split; intro; constructor.
+  - pose proof (p8_h9_normalized_member_absent xs ys Tail x y Head) as Absent.
+    split; intro Distinct.
+    + inversion Distinct; subst. constructor.
+      * now apply IH.
+      * now apply Absent.
+    + apply StronglySorted_inv in Distinct as [Sorted Fresh]. constructor.
+      * now apply Absent.
+      * now apply IH.
+Qed.
+
+Local Lemma p8_h9_normalize_values_keys : forall xs ys,
+  p8_h9_normalize_values xs = Some ys ->
+  map fst (p8_h9_normalizer_fields ys) = map fst (p8_h9_normalizer_fields xs).
+Proof.
+  induction xs as [|key x tail IH]; intros ys Success; cbn in Success.
+  - now inversion Success.
+  - destruct (p8_d2_text_valid key); [|discriminate].
+    destruct (p8_h9_normalize_form x) as [y|]; [|discriminate].
+    destruct (p8_h9_normalize_values tail) as [rest|] eqn:Tail; [|discriminate].
+    inversion Success; subst ys. cbn. f_equal. now apply IH.
+Qed.
+
+Fixpoint p8_h9_normalize_form_domain (f : P8D2Form) {struct f} :
+  (exists result, p8_h9_normalize_form f = Some result) <->
+  p8_h9_normalizable_form f
+with p8_h9_normalize_children_domain (xs : P8D2Forms) {struct xs} :
+  (exists result, p8_h9_normalize_children xs = Some result) <->
+  p8_h9_normalizable_children xs
+with p8_h9_normalize_values_domain (xs : P8D2Fields) {struct xs} :
+  (exists result, p8_h9_normalize_values xs = Some result) <->
+  p8_h9_normalizable_values xs.
+Proof.
+  - destruct f as [bytes|xs|xs|xs].
+    + cbn. destruct (p8_d2_text_valid bytes).
+      * split; intro; [reflexivity|eexists; reflexivity].
+      * split; [intros [? Success]|intro Success]; discriminate.
+    + cbn. rewrite <- (p8_h9_normalize_children_domain xs).
+      destruct (p8_h9_normalize_children xs);
+        split; intros [? Success]; try discriminate; eexists; reflexivity.
+    + cbn [p8_h9_normalizable_form].
+      rewrite p8_h9_normalize_unordered_succeeds_iff,
+        <- (p8_h9_normalize_children_domain xs).
+      split.
+      * intros [children [Success Distinct]]. split; [now exists children|].
+        apply (p8_h9_normalized_members_distinct _ _
+          (p8_h9_normalize_children_pointwise _ _ Success)). exact Distinct.
+      * intros [[children Success] Distinct]. exists children. split; [exact Success|].
+        apply (p8_h9_normalized_members_distinct _ _
+          (p8_h9_normalize_children_pointwise _ _ Success)). exact Distinct.
+    + cbn [p8_h9_normalizable_form].
+      rewrite p8_h9_normalize_record_succeeds_iff,
+        <- (p8_h9_normalize_values_domain xs).
+      split.
+      * intros [entries [Success Distinct]]. split; [now exists entries|].
+        now rewrite <- (p8_h9_normalize_values_keys _ _ Success).
+      * intros [[entries Success] Distinct]. exists entries. split; [exact Success|].
+        now rewrite (p8_h9_normalize_values_keys _ _ Success).
+  - destruct xs as [|x tail]; cbn.
+    + split; intro; [exact I|eexists; reflexivity].
+    + rewrite <- (p8_h9_normalize_form_domain x),
+        <- (p8_h9_normalize_children_domain tail).
+      destruct (p8_h9_normalize_form x), (p8_h9_normalize_children tail);
+        cbn; split.
+      all: try solve [intros [? Success]; try discriminate;
+        split; eexists; reflexivity].
+      all: intros [[? Head] [? Tail]]; try discriminate; eexists; reflexivity.
+  - destruct xs as [|key x tail]; cbn.
+    + split; intro; [exact I|eexists; reflexivity].
+    + rewrite <- (p8_h9_normalize_form_domain x),
+        <- (p8_h9_normalize_values_domain tail).
+      destruct (p8_d2_text_valid key), (p8_h9_normalize_form x),
+        (p8_h9_normalize_values tail); cbn; split.
+      all: first
+        [ solve [intros [result Success]; discriminate Success]
+        | solve [intros [Valid [[y Head] [ys Tail]]]; discriminate]
+        | solve [intros [result Success]; split;
+                 [reflexivity|split; eexists; reflexivity]]
+        | solve [intros [Valid [[y Head] [ys Tail]]]; eexists; reflexivity] ].
+Qed.
+
+Theorem p8_h9_normalize_refusal_iff : forall f,
+  p8_h9_normalize_form f = None <-> ~ p8_h9_normalizable_form f.
+Proof.
+  intro f. rewrite <- (p8_h9_normalize_form_domain f).
+  destruct (p8_h9_normalize_form f) as [result|]; split.
+  - discriminate.
+  - intros Refusal. exfalso. apply Refusal. now exists result.
+  - intros _ [result Success]. discriminate.
+  - reflexivity.
+Qed.
+
+Theorem p8_h9_normalize_valid_representative : forall f result,
+  p8_h9_normalize_form f = Some result <->
+  p8_d2_valid_form result = true /\ p8_h9_rearranged f result.
+Proof.
+  intros f result. split.
+  - intro Success. split.
+    + now apply p8_h9_normalize_form_sound in Success.
+    + apply (p8_h9_normalize_result_iff_rearranged f result result Success).
+      now apply p8_h9_normalize_idempotent in Success.
+  - intros [Valid Related]. rewrite (p8_h9_normalize_rearranged _ _ Related).
+    now apply p8_h9_normalize_form_fixed.
+Qed.
+
+Example p8_h9_normalizable_non_ascii_prefix_keys_and_ordered_repetition :
+  let atom := P8D2Atom [195; 169] in
+  let value := P8D2Ordered (P8D2Cons atom (P8D2Cons atom P8D2Nil)) in
+  p8_h9_normalizable_form (P8D2Record
+    (P8D2FieldCons [195; 169; 0] value
+      (P8D2FieldCons [195; 169] value P8D2FieldNil))).
+Proof.
+  cbn. split.
+  - repeat split; reflexivity.
+  - constructor.
+    + cbn. intros [Same|Absent]; [discriminate|contradiction].
+    + constructor; [cbn; tauto|constructor].
+Qed.
+
+Example p8_h9_normalizable_rejects_rearranged_nested_members :
+  let a := P8D2Atom [195; 169] in
+  let b := P8D2Atom [195; 169; 0] in
+  let wrap xs := P8D2Record
+    (P8D2FieldCons [0] (P8D2Unordered xs) P8D2FieldNil) in
+  let left := wrap (P8D2Cons a (P8D2Cons b P8D2Nil)) in
+  let right := wrap (P8D2Cons b (P8D2Cons a P8D2Nil)) in
+  ~ p8_h9_normalizable_form (P8D2Unordered
+    (P8D2Cons left (P8D2Cons right P8D2Nil))).
+Proof.
+  cbn zeta. intros [_ Distinct].
+  apply StronglySorted_inv in Distinct as [_ Fresh].
+  apply Forall_cons_iff in Fresh as [Different _]. apply Different.
+  apply p8_h9_rearranged_record_values, p8_h9_rearranged_field_cons.
+  - apply p8_h9_rearranged_unordered_permutation. cbn. apply perm_swap.
+  - apply p8_h9_rearranged_field_nil.
+Qed.
+
+Print Assumptions p8_h9_normalize_children_pointwise.
+Print Assumptions p8_h9_normalized_member_absent.
+Print Assumptions p8_h9_normalized_members_distinct.
+Print Assumptions p8_h9_normalize_values_keys.
+Print Assumptions p8_h9_normalize_form_domain.
+Print Assumptions p8_h9_normalize_children_domain.
+Print Assumptions p8_h9_normalize_values_domain.
+Print Assumptions p8_h9_normalize_refusal_iff.
+Print Assumptions p8_h9_normalize_valid_representative.
+Print Assumptions p8_h9_normalizable_non_ascii_prefix_keys_and_ordered_repetition.
+Print Assumptions p8_h9_normalizable_rejects_rearranged_nested_members.
+
+End P8H9NormalizationDomain.
