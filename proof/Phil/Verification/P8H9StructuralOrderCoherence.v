@@ -3340,3 +3340,122 @@ Print Assumptions p8_h9_prefix_valid_text_order.
 Print Assumptions p8_h9_valid_text_embedding_collapses_malformed_streams.
 Print Assumptions p8_h9_valid_text_embedding_compares_nested_unsorted_records.
 Print Assumptions p8_h9_valid_text_embedding_still_refuses_nested_malformed_key.
+
+Section P8H9ValidatedTextStrictOrder.
+
+Context (embed : list nat -> list nat).
+Hypothesis EmbedValidOrder : forall x y,
+  p8_d2_text_valid x = true -> p8_d2_text_valid y = true ->
+  p8_d2_compare_bytes (embed x) (embed y) = p8_d2_compare_bytes x y.
+
+Local Lemma p8_h9_all_later_valid_mapped_members : forall x xs,
+  p8_d2_valid_form x = true -> p8_d2_valid_forms xs = true ->
+  p8_d2_all_later_less (p8_h9_map_text embed x)
+    (p8_h9_map_member_text embed xs) = p8_d2_all_later_less x xs.
+Proof.
+  intros x xs VX. induction xs as [|y tail IH]; [reflexivity|].
+  intro Valid. apply andb_true_iff in Valid as [VY VT].
+  cbn. unfold p8_d2_less.
+  now rewrite (p8_h9_compare_valid_mapped_text embed EmbedValidOrder x y VX VY),
+    (IH VT).
+Qed.
+
+Theorem p8_h9_strict_members_valid_mapped_text : forall xs,
+  p8_d2_valid_forms xs = true ->
+  p8_d2_strict_members (p8_h9_map_member_text embed xs) =
+  p8_d2_strict_members xs.
+Proof.
+  induction xs as [|x tail IH]; [reflexivity|].
+  intro Valid. apply andb_true_iff in Valid as [VX VT].
+  cbn. now rewrite (p8_h9_all_later_valid_mapped_members x tail VX VT), (IH VT).
+Qed.
+
+Local Lemma p8_h9_all_later_valid_mapped_keys : forall key xs,
+  p8_d2_text_valid key = true -> p8_d2_valid_fields xs = true ->
+  p8_d2_all_later_keys (embed key) (p8_h9_map_field_text embed xs) =
+  p8_d2_all_later_keys key xs.
+Proof.
+  intros key xs VK. induction xs as [|k value tail IH]; [reflexivity|].
+  intro Valid. apply andb_true_iff in Valid as [KV VT].
+  apply andb_true_iff in KV as [VKey _].
+  cbn. unfold p8_d2_key_less. now rewrite (EmbedValidOrder key k VK VKey), (IH VT).
+Qed.
+
+Theorem p8_h9_strict_keys_valid_mapped_text : forall xs,
+  p8_d2_valid_fields xs = true ->
+  p8_d2_strict_keys (p8_h9_map_field_text embed xs) = p8_d2_strict_keys xs.
+Proof.
+  induction xs as [|key value tail IH]; [reflexivity|].
+  intro Valid. apply andb_true_iff in Valid as [KV VT].
+  apply andb_true_iff in KV as [VK _].
+  cbn. now rewrite (p8_h9_all_later_valid_mapped_keys key tail VK VT), (IH VT).
+Qed.
+
+Hypothesis EmbedValidity : forall bytes,
+  p8_d2_text_valid (embed bytes) = p8_d2_text_valid bytes.
+
+(* Check child validity first. A failed child determines the result without
+   requiring an ordering law for any malformed payload. *)
+Fixpoint p8_h9_valid_form_valid_mapped_text (f : P8D2Form) {struct f} :
+  p8_d2_valid_form (p8_h9_map_text embed f) = p8_d2_valid_form f
+with p8_h9_valid_members_valid_mapped_text (xs : P8D2Forms) {struct xs} :
+  p8_d2_valid_forms (p8_h9_map_member_text embed xs) = p8_d2_valid_forms xs
+with p8_h9_valid_fields_valid_mapped_text (xs : P8D2Fields) {struct xs} :
+  p8_d2_valid_fields (p8_h9_map_field_text embed xs) = p8_d2_valid_fields xs.
+Proof.
+  - destruct f as [bytes|xs|xs|xs]; cbn.
+    + apply EmbedValidity.
+    + apply p8_h9_valid_members_valid_mapped_text.
+    + rewrite (p8_h9_valid_members_valid_mapped_text xs).
+      destruct (p8_d2_valid_forms xs) eqn:Valid.
+      * now rewrite (p8_h9_strict_members_valid_mapped_text xs Valid).
+      * now rewrite !andb_false_r.
+    + rewrite (p8_h9_valid_fields_valid_mapped_text xs).
+      destruct (p8_d2_valid_fields xs) eqn:Valid.
+      * now rewrite (p8_h9_strict_keys_valid_mapped_text xs Valid).
+      * now rewrite !andb_false_r.
+  - destruct xs as [|x tail]; cbn; [reflexivity|].
+    now rewrite (p8_h9_valid_form_valid_mapped_text x),
+      (p8_h9_valid_members_valid_mapped_text tail).
+  - destruct xs as [|key value tail]; cbn; [reflexivity|].
+    now rewrite EmbedValidity, (p8_h9_valid_form_valid_mapped_text value),
+      (p8_h9_valid_fields_valid_mapped_text tail).
+Qed.
+
+End P8H9ValidatedTextStrictOrder.
+
+Example p8_h9_valid_text_embedding_preserves_nested_prefix_order :
+  let fields := P8D2FieldCons [195; 169]
+    (P8D2Unordered (P8D2Cons (P8D2Atom [195; 169])
+      (P8D2Cons (P8D2Atom [195; 169; 0]) P8D2Nil)))
+    (P8D2FieldCons [195; 169; 0] (P8D2Ordered P8D2Nil) P8D2FieldNil) in
+  p8_d2_valid_form
+    (p8_h9_map_text p8_h9_prefix_valid_text (P8D2Record fields)) = true.
+Proof. reflexivity. Qed.
+
+Example p8_h9_valid_text_embedding_reflects_tied_nested_members :
+  let member := P8D2Record
+    (P8D2FieldCons [195; 169] (P8D2Atom [195; 169; 0]) P8D2FieldNil) in
+  let members := P8D2Cons member (P8D2Cons member P8D2Nil) in
+  p8_d2_valid_forms (p8_h9_map_member_text p8_h9_prefix_valid_text members) = true /\
+  p8_d2_strict_members (p8_h9_map_member_text p8_h9_prefix_valid_text members) = false.
+Proof. split; reflexivity. Qed.
+
+Example p8_h9_valid_text_embedding_keeps_malformed_nested_value_invalid :
+  let fields := P8D2FieldCons [195; 169]
+    (P8D2Ordered (P8D2Cons (P8D2Atom [192; 128]) P8D2Nil)) P8D2FieldNil in
+  p8_d2_strict_keys (p8_h9_map_field_text p8_h9_prefix_valid_text fields) = true /\
+  p8_d2_valid_form
+    (p8_h9_map_text p8_h9_prefix_valid_text (P8D2Record fields)) = false.
+Proof. split; reflexivity. Qed.
+
+Print Assumptions p8_h9_all_later_valid_mapped_members.
+Print Assumptions p8_h9_strict_members_valid_mapped_text.
+Print Assumptions p8_h9_all_later_valid_mapped_keys.
+Print Assumptions p8_h9_strict_keys_valid_mapped_text.
+Print Assumptions p8_h9_valid_form_valid_mapped_text.
+Print Assumptions p8_h9_valid_members_valid_mapped_text.
+Print Assumptions p8_h9_valid_fields_valid_mapped_text.
+Print Assumptions p8_h9_valid_text_embedding_preserves_nested_prefix_order.
+Print Assumptions p8_h9_valid_text_embedding_reflects_tied_nested_members.
+Print Assumptions p8_h9_valid_text_embedding_keeps_malformed_nested_value_invalid.
