@@ -104,6 +104,7 @@ main = do
     , test "closed U32 nonzero common multiplier checks products before cancellation" closedCommonMultiplierCancellation
     , test "closed U32 independent differences cannot borrow across checked subtraction boundaries" closedIndependentDifferences
     , test "closed U32 square expansion preserves each checked product and partial sum" closedSquareExpansionBoundary
+    , test "closed U32 bilinear difference expansion cannot erase either checked factor" closedBilinearDifferenceExpansion
     , test "closed U32 multiplication admits the exact last quotient and refuses the next before repair" closedProductQuotientBoundary
     , test "closed U32 rejects equal-result arithmetic operator substitution in all evidence layers" closedEqualResultOperatorReplay
     , test "closed U32 admits exact additive complements and refuses one-step repaired range failures" closedAdditiveThresholds
@@ -3877,6 +3878,124 @@ closedSquareExpansionBoundary = all check supportedCompilerTargets
       , (fixture "4294967295" "1" reversed,
           refusal "s2:rLG" (extent 17 20 74 77) (extent 18 19 75 76)
             ClosedUIntAdd 1 4294967295 4294967296) ]
+    accepts target (source,value,expectedRows) =
+      case (compileRunnableForTarget target file source,compileN1BForTarget target file source) of
+        (Right runnable,Right ssa) -> arithResult value runnable
+          && verifyRunnableSourceProjection file source (runnableSystemsArtifact runnable) == Right ()
+          && drop 2 (Text.lines (n1bLLVMText ssa)) == expectedRows
+          && verifyN1BRaw target file source (n1bRaw ssa) == Right ssa
+        _ -> False
+    check target =
+      case (compileRunnableForTarget target file first,compileN1BForTarget target file first,
+            compileRunnableForTarget target file second,compileN1BForTarget target file second) of
+        (Right one,Right oneSSA,Right two,Right twoSSA) ->
+          let original = runnableSystemsArtifact one
+              alternate = runnableSystemsArtifact two
+              rejects (source,expected) =
+                compileRunnableForTarget target file source == Left expected
+                  && verifyRunnableSourceProjection file source original == Left expected
+                  && compileN1BForTarget target file source == Left expected
+                  && verifyN1BRaw target file source (n1bRaw oneSSA) == Left expected
+          in all (accepts target) positive && all rejects negative
+            && systemsArtifactProgram original == systemsArtifactProgram alternate
+            && verifyRunnableSourceProjection file first alternate ==
+                 Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+            && case (n1bRaw oneSSA,n1bRaw twoSSA) of
+              (N1BRaw tag graph _ _ [src,_,_,_],
+               N1BRaw otherTag otherGraph otherLLVM otherText [otherSrc,g,m,t]) ->
+                tag == otherTag && src /= otherSrc && graph /= otherGraph
+                  && verifyN1BRaw target file first
+                       (N1BRaw tag otherGraph otherLLVM otherText [src,g,m,t]) ==
+                       Left (RunnableClosedUIntError
+                         (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+              _ -> False
+        _ -> False
+
+
+-- Expanding a product of two independent differences can hide an underflow
+-- in either factor, or overflow a sum even though both differences fit.
+-- Equal-valued roots a/c and b/d are distinct; even a commuted cross product
+-- producing the same integer must retain its ordered source evidence.
+closedBilinearDifferenceExpansion :: Bool
+closedBilinearDifferenceExpansion = all check supportedCompilerTargets
+  where
+    file = "closed-bilinear-difference-expansion.phil"
+    fixture a b c d expression = arithSource
+      ("let a=" <> pad a <> "; let b=" <> pad b <> "; let c=" <> pad c
+        <> "; let d=" <> pad d <> "; return " <> expression <> ";")
+    pad = Text.justifyRight 10 '0'
+    factored = "(a-b)*(c-d)"
+    exchanged = "(c-d)*(a-b)"
+    expanded = "((a*c)+(b*d))-((a*d)+(b*c))"
+    commuted = "((c*a)+(d*b))-((d*a)+(c*b))"
+    first = fixture "2" "1" "2" "1" expanded
+    second = fixture "2" "1" "2" "1" commuted
+    prefix a b c d =
+      ["define i32 @main() {", "entry:"]
+        ++ zipWith (\i v -> "  %n1b" <> i <> " = add i32 0, " <> v)
+             ["0","1","2","3"] [a,b,c,d]
+    factoredRows a b c d left right = prefix a b c d ++
+      [ "  %n1b4 = sub i32 " <> left
+      , "  %n1b5 = sub i32 " <> right
+      , "  %n1b6 = mul i32 %n1b4, %n1b5"
+      , "  ret i32 %n1b6", "}" ]
+    left = "%n1b0, %n1b1"
+    right = "%n1b2, %n1b3"
+    ordered = ["%n1b0, %n1b2","%n1b1, %n1b3","%n1b0, %n1b3","%n1b1, %n1b2"]
+    reversed = ["%n1b2, %n1b0","%n1b3, %n1b1","%n1b3, %n1b0","%n1b2, %n1b1"]
+    expandedRows a b c d operands = prefix a b c d ++
+      case operands of
+        [ac,bd,ad,bc] ->
+          [ "  %n1b4 = mul i32 " <> ac
+          , "  %n1b5 = mul i32 " <> bd
+          , "  %n1b6 = add i32 %n1b4, %n1b5"
+          , "  %n1b7 = mul i32 " <> ad
+          , "  %n1b8 = mul i32 " <> bc
+          , "  %n1b9 = add i32 %n1b7, %n1b8"
+          , "  %n1b10 = sub i32 %n1b6, %n1b9"
+          , "  ret i32 %n1b10", "}" ]
+        _ -> []
+    positive =
+      [ (first,1,expandedRows "2" "1" "2" "1" ordered)
+      , (second,1,expandedRows "2" "1" "2" "1" reversed)
+      , (fixture "2" "1" "2" "1" factored,1,
+          factoredRows "2" "1" "2" "1" left right)
+      , (fixture "2" "1" "2" "1" exchanged,1,
+          factoredRows "2" "1" "2" "1" right left)
+      , (fixture "65535" "0" "65537" "0" factored,4294967295,
+          factoredRows "65535" "0" "65537" "0" left right)
+      , (fixture "65535" "0" "65537" "0" expanded,4294967295,
+          expandedRows "65535" "0" "65537" "0" ordered)
+      , (fixture "0" "1" "0" "1" expanded,1,expandedRows "0" "1" "0" "1" ordered)
+      , (fixture "46341" "46341" "46341" "46341" factored,0,
+          factoredRows "46341" "46341" "46341" "46341" left right) ]
+    extent i j start end = UIntExtent i j start end start end
+    refusal site whole operator op lhs rhs result = RunnableClosedUIntError
+      (ClosedUIntOperation site whole operator op lhs rhs result
+        (ClosedUIntResultOutOfRange 32 result))
+    leftFactor = refusal "s4:rLG" (extent 27 30 110 113) (extent 28 29 111 112)
+    rightFactor = refusal "s4:rRG" (extent 33 36 116 119) (extent 34 35 117 118)
+    outerProduct = refusal "s4:r" (extent 26 37 109 120) (extent 31 32 114 115)
+    leftSum = refusal "s4:rLG" (extent 27 38 110 121) (extent 32 33 115 116)
+    rightSum = refusal "s4:rRG" (extent 41 52 124 135) (extent 46 47 129 130)
+    outerDifference = refusal "s4:r" (extent 26 53 109 136) (extent 39 40 122 123)
+    negative =
+      [ (fixture "0" "1" "0" "2" factored,leftFactor ClosedUIntSubtract 0 1 (-1))
+      , (fixture "0" "1" "0" "2" exchanged,leftFactor ClosedUIntSubtract 0 2 (-2))
+      , (fixture "2" "1" "0" "1" factored,rightFactor ClosedUIntSubtract 0 1 (-1))
+      , (fixture "65536" "0" "65536" "0" factored,
+          outerProduct ClosedUIntMultiply 65536 65536 4294967296)
+      , (fixture "65536" "0" "65536" "0" expanded,
+          refusal "s4:rLGLG" (extent 28 31 111 114) (extent 29 30 112 113)
+            ClosedUIntMultiply 65536 65536 4294967296)
+      , (fixture "65536" "0" "0" "65536" expanded,
+          refusal "s4:rRGLG" (extent 42 45 125 128) (extent 43 44 126 127)
+            ClosedUIntMultiply 65536 65536 4294967296)
+      , (fixture "46341" "46341" "46341" "46341" expanded,
+          leftSum ClosedUIntAdd 2147488281 2147488281 4294976562)
+      , (fixture "65535" "500" "500" "65535" expanded,
+          rightSum ClosedUIntAdd 4294836225 250000 4295086225)
+      , (fixture "0" "1" "1" "0" expanded,outerDifference ClosedUIntSubtract 0 1 (-1)) ]
     accepts target (source,value,expectedRows) =
       case (compileRunnableForTarget target file source,compileN1BForTarget target file source) of
         (Right runnable,Right ssa) -> arithResult value runnable
