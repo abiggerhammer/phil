@@ -105,6 +105,7 @@ main = do
     , test "closed U32 independent differences cannot borrow across checked subtraction boundaries" closedIndependentDifferences
     , test "closed U32 square expansion preserves each checked product and partial sum" closedSquareExpansionBoundary
     , test "closed U32 bilinear difference expansion cannot erase either checked factor" closedBilinearDifferenceExpansion
+    , test "closed U32 crosses checked operators through a bound intermediate" closedBoundIntermediateMatrix
     , test "closed U32 multiplication admits the exact last quotient and refuses the next before repair" closedProductQuotientBoundary
     , test "closed U32 rejects equal-result arithmetic operator substitution in all evidence layers" closedEqualResultOperatorReplay
     , test "closed U32 admits exact additive complements and refuses one-step repaired range failures" closedAdditiveThresholds
@@ -4028,3 +4029,102 @@ closedBilinearDifferenceExpansion = all check supportedCompilerTargets
                          (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
               _ -> False
         _ -> False
+
+
+-- Exercise all nine ordered pairs of supported operators across a let
+-- boundary. An independent Integer calculation identifies whether the first
+-- RHS or the return is the first invalid computation; no wrapping, skipping
+-- a failed RHS, or substituting an equal-valued binding is permitted.
+closedBoundIntermediateMatrix :: Bool
+closedBoundIntermediateMatrix = all check supportedCompilerTargets
+  where
+    file = "closed-bound-intermediate-matrix.phil"
+    high = 4294967295 :: Integer
+    decimal = Text.pack . show
+    pad = Text.justifyRight 10 '0' . decimal
+    operands =
+      [ (0,0), (0,1), (1,0), (1,1), (65535,65537), (65536,65536)
+      , (2147483647,1), (2147483648,2147483648), (high-1,1), (high,1), (high,0) ]
+    operators =
+      [ ("+","add",ClosedUIntAdd,(+)), ("-","sub",ClosedUIntSubtract,(-))
+      , ("*","mul",ClosedUIntMultiply,(*) ) ]
+    cases = [(a,b,first,second) | (a,b) <- operands, first <- operators, second <- operators]
+    inRange value = value >= 0 && value <= high
+    fixture a b first second lhs rhs = arithSource
+      ("let a=" <> pad a <> "; let b=" <> pad b <> "; let c=" <> lhs <> first <> rhs
+        <> "; return c" <> second <> rhs <> ";")
+    firstExtent = UIntExtent 18 21 72 75 72 75
+    firstOperator = UIntExtent 19 20 73 74 73 74
+    returnExtent = UIntExtent 23 26 84 87 84 87
+    returnOperator = UIntExtent 24 25 85 86 85 86
+    refusal site whole operator op lhs rhs result = RunnableClosedUIntError
+      (ClosedUIntOperation site whole operator op lhs rhs result
+        (ClosedUIntResultOutOfRange 32 result))
+    expectedSSA a b first second lhs rhs =
+      [ "define i32 @main() {", "entry:"
+      , "  %n1b0 = add i32 0, " <> decimal a
+      , "  %n1b1 = add i32 0, " <> decimal b
+      , "  %n1b2 = " <> first <> " i32 " <> lhs <> ", " <> rhs
+      , "  %n1b3 = " <> second <> " i32 %n1b2, " <> rhs
+      , "  ret i32 %n1b3", "}" ]
+    check target =
+      case (compileRunnableForTarget target file carrier,compileN1BForTarget target file carrier) of
+        (Right runnable,Right ssa) -> all (exercise target runnable ssa) cases
+        _ -> False
+    carrier = arithSource "return 0+0;"
+    exercise target runnable ssa (a,b,(first,firstTag,firstOp,firstEval),
+                                     (second,secondTag,secondOp,secondEval)) =
+      let original = fixture a b first second "a" "b"
+          swapped = fixture a b first second "b" "a"
+          expectation lhs rhs =
+            let intermediate = firstEval lhs rhs
+                result = secondEval intermediate rhs
+            in if not (inRange intermediate)
+                then Left (refusal "s2:r" firstExtent firstOperator firstOp lhs rhs intermediate)
+                else if not (inRange result)
+                  then Left (refusal "s3:r" returnExtent returnOperator secondOp intermediate rhs result)
+                  else Right result
+          qualifies source expected instructions =
+            case expected of
+              Left err ->
+                compileRunnableForTarget target file source == Left err
+                  && verifyRunnableSourceProjection file source (runnableSystemsArtifact runnable) == Left err
+                  && compileN1BForTarget target file source == Left err
+                  && verifyN1BRaw target file source (n1bRaw ssa) == Left err
+              Right value ->
+                case (compileRunnableForTarget target file source,compileN1BForTarget target file source) of
+                  (Right checked,Right checkedSSA) ->
+                    arithResult value checked
+                      && verifyRunnableSourceProjection file source (runnableSystemsArtifact checked) == Right ()
+                      && drop 2 (Text.lines (n1bLLVMText checkedSSA)) == instructions
+                      && verifyN1BRaw target file source (n1bRaw checkedSSA) == Right checkedSSA
+                  _ -> False
+          originalSSA = expectedSSA a b firstTag secondTag "%n1b0" "%n1b1"
+          swappedSSA = expectedSSA a b firstTag secondTag "%n1b1" "%n1b0"
+          refusesCrossReplay =
+            case (compileRunnableForTarget target file original,compileRunnableForTarget target file swapped,
+                  compileN1BForTarget target file original,compileN1BForTarget target file swapped) of
+              (Right one,Right two,Right oneSSA,Right twoSSA) ->
+                let oneArtifact = runnableSystemsArtifact one
+                    twoArtifact = runnableSystemsArtifact two
+                    projectionRefusal = Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+                    ssaRefusal = Left (RunnableClosedUIntError
+                      (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+                in systemsArtifactProgram oneArtifact == systemsArtifactProgram twoArtifact
+                  && verifyRunnableSourceProjection file original twoArtifact == projectionRefusal
+                  && verifyRunnableSourceProjection file swapped oneArtifact == projectionRefusal
+                  && case (n1bRaw oneSSA,n1bRaw twoSSA) of
+                    (N1BRaw tag graph llvm bytes [src,g,m,t],
+                     N1BRaw otherTag otherGraph otherLLVM otherBytes [otherSrc,otherG,otherM,otherT]) ->
+                      tag == otherTag && src /= otherSrc && graph /= otherGraph
+                        && verifyN1BRaw target file original
+                             (N1BRaw tag otherGraph otherLLVM otherBytes [src,otherG,otherM,otherT]) == ssaRefusal
+                        && verifyN1BRaw target file swapped
+                             (N1BRaw otherTag graph llvm bytes [otherSrc,g,m,t]) == ssaRefusal
+                    _ -> False
+              _ -> False
+      in qualifies original (expectation a b) originalSSA
+        && qualifies swapped (expectation b a) swappedSSA
+        && (a /= b || case expectation a b of
+            Left _ -> True
+            Right _ -> refusesCrossReplay)
