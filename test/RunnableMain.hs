@@ -3108,10 +3108,10 @@ closedMixedAdditiveRegrouping = all check supportedCompilerTargets
         <> "; return " <> expression <> ";")
     high = "4294967295"
     below = "4294967294"
-    one = "0000000001"
+    unitLiteral = "0000000001"
     zero = "0000000000"
-    same a = fixture a one one
-    unequal = fixture high zero one
+    same a = fixture a unitLiteral unitLiteral
+    unequal = fixture high zero unitLiteral
     first = same high "a+(b-c)"
     second = same high "a+(c-b)"
     aReg = "%n1b0"
