@@ -2950,3 +2950,148 @@ Print Assumptions p8_h9_rearranged_retractable_text_map.
 Print Assumptions p8_h9_nul_prefix_keeps_equal_nested_members_non_strict.
 Print Assumptions p8_h9_nul_prefix_keeps_prefix_keys_strict.
 Print Assumptions p8_h9_nul_prefix_respects_rearrangement_of_rejected_records.
+
+Section P8H9InjectiveTextMap.
+
+Context (transform : list nat -> list nat).
+Hypothesis InjectiveText :
+  forall x y, transform x = transform y -> x = y.
+
+(* Rearrangement may pass through intermediate forms. A recovery function
+   need only invert the mapping on the atoms and keys of the two operands. *)
+Local Fixpoint p8_h9_form_texts (f : P8D2Form) : list (list nat) :=
+  match f with
+  | P8D2Atom bytes => [bytes]
+  | P8D2Ordered xs | P8D2Unordered xs => p8_h9_member_texts xs
+  | P8D2Record xs => p8_h9_field_texts xs
+  end
+with p8_h9_member_texts (xs : P8D2Forms) : list (list nat) :=
+  match xs with
+  | P8D2Nil => []
+  | P8D2Cons x tail => p8_h9_form_texts x ++ p8_h9_member_texts tail
+  end
+with p8_h9_field_texts (xs : P8D2Fields) : list (list nat) :=
+  match xs with
+  | P8D2FieldNil => []
+  | P8D2FieldCons key value tail =>
+      key :: (p8_h9_form_texts value ++ p8_h9_field_texts tail)
+  end.
+
+Local Definition p8_h9_recover_from_texts (texts : list (list nat))
+    (target : list nat) : list nat :=
+  match find (fun bytes => match p8_d2_compare_bytes (transform bytes) target with
+                           | Eq => true
+                           | _ => false
+                           end) texts with
+  | Some bytes => bytes
+  | None => target
+  end.
+
+Local Lemma p8_h9_recover_from_texts_member : forall texts bytes,
+  In bytes texts ->
+  p8_h9_recover_from_texts texts (transform bytes) = bytes.
+Proof.
+  intros texts bytes Present.
+  unfold p8_h9_recover_from_texts.
+  set (matches := fun candidate =>
+    match p8_d2_compare_bytes (transform candidate) (transform bytes) with
+    | Eq => true
+    | _ => false
+    end).
+  destruct (find matches texts) as [candidate|] eqn:Found.
+  - apply find_some in Found as [_ Match].
+    unfold matches in Match.
+    destruct (p8_d2_compare_bytes (transform candidate) (transform bytes))
+      eqn:Compare; try discriminate.
+    apply InjectiveText. now apply p8_h9_compare_bytes_eq_iff.
+  - exfalso. pose proof (find_none _ _ Found bytes Present) as Miss.
+    unfold matches in Miss.
+    assert (p8_d2_compare_bytes (transform bytes) (transform bytes) = Eq)
+      as Equal by (apply p8_h9_compare_bytes_eq_iff; reflexivity).
+    now rewrite Equal in Miss.
+Qed.
+
+Local Fixpoint p8_h9_recover_form_on_texts
+    (recover : list nat -> list nat) (f : P8D2Form) {struct f} :
+  (forall bytes, In bytes (p8_h9_form_texts f) ->
+    recover (transform bytes) = bytes) ->
+  p8_h9_map_text recover (p8_h9_map_text transform f) = f
+with p8_h9_recover_members_on_texts
+    (recover : list nat -> list nat) (xs : P8D2Forms) {struct xs} :
+  (forall bytes, In bytes (p8_h9_member_texts xs) ->
+    recover (transform bytes) = bytes) ->
+  p8_h9_map_member_text recover (p8_h9_map_member_text transform xs) = xs
+with p8_h9_recover_fields_on_texts
+    (recover : list nat -> list nat) (xs : P8D2Fields) {struct xs} :
+  (forall bytes, In bytes (p8_h9_field_texts xs) ->
+    recover (transform bytes) = bytes) ->
+  p8_h9_map_field_text recover (p8_h9_map_field_text transform xs) = xs.
+Proof.
+  - destruct f; cbn; intro Recover; f_equal.
+    + apply Recover. now left.
+    + now apply p8_h9_recover_members_on_texts.
+    + now apply p8_h9_recover_members_on_texts.
+    + now apply p8_h9_recover_fields_on_texts.
+  - destruct xs; cbn; intro Recover; [reflexivity|].
+    f_equal.
+    + apply p8_h9_recover_form_on_texts. intros bytes Present.
+      apply Recover, in_or_app. now left.
+    + apply p8_h9_recover_members_on_texts. intros bytes Present.
+      apply Recover, in_or_app. now right.
+  - destruct xs; cbn; intro Recover; [reflexivity|].
+    f_equal.
+    + apply Recover. now left.
+    + apply p8_h9_recover_form_on_texts. intros bytes Present.
+      apply Recover. right. apply in_or_app. now left.
+    + apply p8_h9_recover_fields_on_texts. intros bytes Present.
+      apply Recover. right. apply in_or_app. now right.
+Qed.
+
+Theorem p8_h9_rearranged_injective_text_map : forall x y,
+  p8_h9_rearranged (p8_h9_map_text transform x) (p8_h9_map_text transform y) <->
+  p8_h9_rearranged x y.
+Proof.
+  intros x y. split; [|apply p8_h9_rearranged_text_map].
+  intro Related.
+  set (texts := p8_h9_form_texts x ++ p8_h9_form_texts y).
+  pose proof (p8_h9_rearranged_text_map (p8_h9_recover_from_texts texts)
+    _ _ Related) as Recovered.
+  rewrite !p8_h9_recover_form_on_texts in Recovered.
+  - exact Recovered.
+  - intros bytes Present. apply p8_h9_recover_from_texts_member, in_or_app.
+    now right.
+  - intros bytes Present. apply p8_h9_recover_from_texts_member, in_or_app.
+    now left.
+Qed.
+
+End P8H9InjectiveTextMap.
+
+Example p8_h9_injective_text_map_reflects_nested_record_rearrangement :
+  let transform := fun bytes : list nat => rev bytes ++ [0] in
+  let nested := P8D2Record
+    (P8D2FieldCons [255] (P8D2Atom [195; 169]) P8D2FieldNil) in
+  let key := [195; 169] in
+  let prefix_extension := [195; 169; 0] in
+  let other := P8D2Atom prefix_extension in
+  let left := P8D2Record (P8D2FieldCons key nested
+    (P8D2FieldCons prefix_extension other P8D2FieldNil)) in
+  let right := P8D2Record (P8D2FieldCons prefix_extension other
+    (P8D2FieldCons key nested P8D2FieldNil)) in
+  p8_h9_normalize_form left = None /\ p8_h9_rearranged left right.
+Proof.
+  cbv zeta. split.
+  - vm_compute. reflexivity.
+  - assert (forall x y : list nat, rev x ++ [0] = rev y ++ [0] -> x = y)
+      as Injective.
+    { intros x y Same. apply app_inv_tail in Same.
+      now rewrite <- (rev_involutive x), <- (rev_involutive y), Same. }
+    apply (proj1 (p8_h9_rearranged_injective_text_map _ Injective _ _)).
+    apply p8_h9_rearranged_record_permutation. cbn. apply perm_swap.
+Qed.
+
+Print Assumptions p8_h9_recover_from_texts_member.
+Print Assumptions p8_h9_recover_form_on_texts.
+Print Assumptions p8_h9_recover_members_on_texts.
+Print Assumptions p8_h9_recover_fields_on_texts.
+Print Assumptions p8_h9_rearranged_injective_text_map.
+Print Assumptions p8_h9_injective_text_map_reflects_nested_record_rearrangement.
