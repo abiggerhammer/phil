@@ -1554,3 +1554,169 @@ Print Assumptions p8_h9_normalize_nested_non_ascii.
 Print Assumptions p8_h9_normalize_rejects_duplicate_after_recursion.
 Print Assumptions p8_h9_normalize_rejects_malformed_nested_key.
 Print Assumptions p8_h9_normalize_rejects_duplicate_keys_with_distinct_values.
+
+Section P8H9NormalizationDuplicateCriterion.
+
+(* The sort checks equality of projected keys. For member lists the key
+   is the full normalized member. For records it is the field name. *)
+Local Lemma p8_h9_insert_strict_fresh :
+  forall (A K : Type) (compare : A -> A -> comparison) (key : A -> K),
+    (forall x y, compare x y = Eq -> key x = key y) ->
+    forall x xs, ~ In (key x) (map key xs) ->
+      exists ys, p8_h9_insert_strict compare x xs = Some ys.
+Proof.
+  intros A K compare key EqKey x xs.
+  induction xs as [|y tail IH]; intro Fresh; cbn.
+  - eexists. reflexivity.
+  - destruct (compare x y) eqn:Cmp.
+    + exfalso. apply Fresh. left. symmetry. now apply EqKey.
+    + eexists. reflexivity.
+    + destruct IH as [ys Inserted].
+      { intro Seen. apply Fresh. now right. }
+      rewrite Inserted. eexists. reflexivity.
+Qed.
+
+Local Lemma p8_h9_strong_order_distinct_keys :
+  forall (A K : Type) (compare : A -> A -> comparison) (key : A -> K),
+    (forall x y, key x = key y -> compare x y = Eq) ->
+    forall xs, StronglySorted (fun x y => compare x y = Lt) xs ->
+      NoDup (map key xs).
+Proof.
+  intros A K compare key KeyEq xs Sorted.
+  induction Sorted as [|x tail Sorted IH Later]; cbn.
+  - constructor.
+  - constructor; [|exact IH]. intro Seen.
+    apply in_map_iff in Seen as [y [Same Present]].
+    apply Forall_forall with (x := y) in Later; [|exact Present].
+    rewrite (KeyEq x y (eq_sym Same)) in Later. discriminate.
+Qed.
+
+Theorem p8_h9_sort_strict_succeeds_iff_distinct_keys :
+  forall (A K : Type) (compare : A -> A -> comparison) (key : A -> K),
+    (forall x y, compare x y = Eq <-> key x = key y) ->
+    (forall x y, compare x y = Gt -> compare y x = Lt) ->
+    (forall x y z, compare x y = Lt -> compare y z = Lt -> compare x z = Lt) ->
+    forall xs, (exists ys, p8_h9_sort_strict compare xs = Some ys) <->
+      NoDup (map key xs).
+Proof.
+  intros A K compare key EqKey Reverse Trans xs. split.
+  - intros [ys Sorted].
+    assert (Permutation (map key ys) (map key xs)) as Perm.
+    { apply Permutation_map, Permutation_sym.
+      now apply p8_h9_sort_strict_permutation in Sorted. }
+    eapply Permutation_NoDup; [exact Perm|].
+    apply (p8_h9_strong_order_distinct_keys A K compare key).
+    + intros x y. apply EqKey.
+    + eapply p8_h9_sort_strict_sorted; eassumption.
+  - induction xs as [|x tail IH]; intro Distinct; cbn.
+    + eexists. reflexivity.
+    + inversion Distinct as [|? ? Fresh NoDupTail]; subst.
+      destruct (IH NoDupTail) as [ys Sorted]. rewrite Sorted.
+      apply (p8_h9_insert_strict_fresh A K compare key).
+      * intros a b. apply EqKey.
+      * intro Seen. apply Fresh. eapply Permutation_in; [|exact Seen].
+        apply Permutation_map, Permutation_sym.
+        now apply p8_h9_sort_strict_permutation in Sorted.
+Qed.
+
+Theorem p8_h9_normalize_members_order_succeeds_iff_distinct :
+  forall xs, (exists ys, p8_h9_normalize_members_order xs = Some ys) <->
+    NoDup (p8_h9_normalizer_members xs).
+Proof.
+  intro xs. unfold p8_h9_normalize_members_order.
+  assert ((exists ys, p8_h9_sort_strict p8_d2_compare_form
+      (p8_h9_normalizer_members xs) = Some ys) <->
+    NoDup (p8_h9_normalizer_members xs)) as Sort.
+  { assert (forall x y, p8_d2_compare_form x y = Eq <-> x = y) as EqForm.
+    { intros x y. split.
+      - apply p8_h9_compare_form_eq_reflect.
+      - intros ->. apply p8_h9_compare_form_reflexive. }
+    assert (forall x y, p8_d2_compare_form x y = Gt ->
+      p8_d2_compare_form y x = Lt) as Reverse.
+    { intros x y Gt. now rewrite (p8_h9_compare_form_reversal y x), Gt. }
+    pose proof (p8_h9_sort_strict_succeeds_iff_distinct_keys
+      P8D2Form P8D2Form p8_d2_compare_form (fun x => x) EqForm Reverse
+      p8_h9_compare_form_lt_transitive (p8_h9_normalizer_members xs)) as Sort.
+    now rewrite map_id in Sort. }
+  destruct (p8_h9_sort_strict p8_d2_compare_form (p8_h9_normalizer_members xs))
+    as [sorted|]; rewrite <- Sort; cbn; split; intros [result Found];
+    try discriminate; eexists; reflexivity.
+Qed.
+
+Theorem p8_h9_normalize_fields_order_succeeds_iff_distinct_keys :
+  forall xs, (exists ys, p8_h9_normalize_fields_order xs = Some ys) <->
+    NoDup (map fst (p8_h9_normalizer_fields xs)).
+Proof.
+  intro xs. unfold p8_h9_normalize_fields_order.
+  assert ((exists ys, p8_h9_sort_strict p8_h9_compare_entry_keys
+      (p8_h9_normalizer_fields xs) = Some ys) <->
+    NoDup (map fst (p8_h9_normalizer_fields xs))) as Sort.
+  { apply p8_h9_sort_strict_succeeds_iff_distinct_keys.
+    - intros x y. apply p8_h9_compare_bytes_eq_iff.
+    - intros x y Gt. unfold p8_h9_compare_entry_keys in *.
+      now rewrite (p8_h9_compare_bytes_reversal (fst y) (fst x)), Gt.
+    - intros x y z. apply p8_h9_compare_bytes_lt_transitive. }
+  destruct (p8_h9_sort_strict p8_h9_compare_entry_keys (p8_h9_normalizer_fields xs))
+    as [sorted|]; rewrite <- Sort; cbn; split; intros [result Found];
+    try discriminate; eexists; reflexivity.
+Qed.
+
+(* Check uniqueness only after recursive normalization of the children.
+   Permutations of a nested unordered value may converge to one member. *)
+Theorem p8_h9_normalize_unordered_succeeds_iff :
+  forall xs, (exists f, p8_h9_normalize_form (P8D2Unordered xs) = Some f) <->
+    exists children, p8_h9_normalize_children xs = Some children /\
+      NoDup (p8_h9_normalizer_members children).
+Proof.
+  intro xs. cbn [p8_h9_normalize_form].
+  destruct (p8_h9_normalize_children xs) as [children|].
+  - split.
+    + intros [f Success]. exists children. split; [reflexivity|].
+      apply p8_h9_normalize_members_order_succeeds_iff_distinct.
+      destruct (p8_h9_normalize_members_order children); try discriminate.
+      eexists. reflexivity.
+    + intros [ys [Same Distinct]]. inversion Same; subst ys.
+      apply p8_h9_normalize_members_order_succeeds_iff_distinct in Distinct.
+      destruct Distinct as [sorted Sorted]. rewrite Sorted.
+      eexists. reflexivity.
+  - split; [intros [f Success]|intros [ys [Success _]]]; discriminate.
+Qed.
+
+Theorem p8_h9_normalize_record_succeeds_iff :
+  forall xs, (exists f, p8_h9_normalize_form (P8D2Record xs) = Some f) <->
+    exists entries, p8_h9_normalize_values xs = Some entries /\
+      NoDup (map fst (p8_h9_normalizer_fields entries)).
+Proof.
+  intro xs. cbn [p8_h9_normalize_form].
+  destruct (p8_h9_normalize_values xs) as [entries|].
+  - split.
+    + intros [f Success]. exists entries. split; [reflexivity|].
+      apply p8_h9_normalize_fields_order_succeeds_iff_distinct_keys.
+      destruct (p8_h9_normalize_fields_order entries); try discriminate.
+      eexists. reflexivity.
+    + intros [ys [Same Distinct]]. inversion Same; subst ys.
+      apply p8_h9_normalize_fields_order_succeeds_iff_distinct_keys in Distinct.
+      destruct Distinct as [sorted Sorted]. rewrite Sorted.
+      eexists. reflexivity.
+  - split; [intros [f Success]|intros [ys [Success _]]]; discriminate.
+Qed.
+
+Example p8_h9_normalize_distinct_non_ascii_keys_with_equal_values :
+  let child := P8D2Ordered (P8D2Cons (P8D2Atom [195; 169]) P8D2Nil) in
+  p8_h9_normalize_form (P8D2Record
+    (P8D2FieldCons [195; 169; 0] child
+      (P8D2FieldCons [195; 169] child P8D2FieldNil))) =
+  Some (P8D2Record (P8D2FieldCons [195; 169] child
+    (P8D2FieldCons [195; 169; 0] child P8D2FieldNil))).
+Proof. vm_compute. reflexivity. Qed.
+
+Print Assumptions p8_h9_insert_strict_fresh.
+Print Assumptions p8_h9_strong_order_distinct_keys.
+Print Assumptions p8_h9_sort_strict_succeeds_iff_distinct_keys.
+Print Assumptions p8_h9_normalize_members_order_succeeds_iff_distinct.
+Print Assumptions p8_h9_normalize_fields_order_succeeds_iff_distinct_keys.
+Print Assumptions p8_h9_normalize_unordered_succeeds_iff.
+Print Assumptions p8_h9_normalize_record_succeeds_iff.
+Print Assumptions p8_h9_normalize_distinct_non_ascii_keys_with_equal_values.
+
+End P8H9NormalizationDuplicateCriterion.
