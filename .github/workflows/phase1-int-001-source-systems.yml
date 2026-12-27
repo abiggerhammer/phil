@@ -54,11 +54,17 @@ jobs:
           if grep -Eq 'CheckedSourceSystemsAdmission|SourceSystemsAdmission \(\.\.\)' src/Phil/Compiler/SourceSystems.hs; then
             echo 'SourceSystemsAdmission constructor must remain opaque'
             exit 1
+          else
+            grep_status=$?
+            [ "$grep_status" -eq 1 ] || exit "$grep_status"
           fi
-          grep -q '^lowerSourceSystems$' src/Phil/Compiler/SourceSystems.hs
-          if grep -A4 '^lowerSourceSystems$' src/Phil/Compiler/SourceSystems.hs | grep -q 'CoreSystemsProgram'; then
+          lower_signature="$(grep -A4 '^lowerSourceSystems$' src/Phil/Compiler/SourceSystems.hs)"
+          if grep -q 'CoreSystemsProgram' <<< "$lower_signature"; then
             echo 'lowerSourceSystems must not accept a replacement CoreSystemsProgram'
             exit 1
+          else
+            grep_status=$?
+            [ "$grep_status" -eq 1 ] || exit "$grep_status"
           fi
           grep -q '^prepareSourceSystemsAdmission$' src/Phil/Compiler/SourceSystems.hs
           grep -A5 '^prepareSourceSystemsAdmission$' src/Phil/Compiler/SourceSystems.hs | grep -q 'SourceCoreCorrespondencePolicy'

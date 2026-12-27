@@ -36,6 +36,9 @@ jobs:
           if grep -En 'phase0EnvironmentFor|Upload|Steve' src/Phil/Compiler/SourceBundle.hs; then
             echo 'generic SourceBundle bridge contains witness-specific dispatch/name dependency' >&2
             exit 1
+          else
+            grep_status=$?
+            [ "$grep_status" -eq 1 ] || exit "$grep_status"
           fi
 
       - name: Strict typecheck generic SourceBundle bridge and pressure corpus

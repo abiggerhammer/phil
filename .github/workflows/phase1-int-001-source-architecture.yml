@@ -61,6 +61,9 @@ jobs:
           if grep -En 'Upload|Steve|phase0EnvironmentFor|examples/' src/Phil/Compiler/SourceArchitecture.hs; then
             echo 'source architecture bridge contains witness/path-specific dispatch' >&2
             exit 1
+          else
+            grep_status=$?
+            [ "$grep_status" -eq 1 ] || exit "$grep_status"
           fi
 
       - name: Strict typecheck source architecture bridge and pressure corpus
