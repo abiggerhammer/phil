@@ -43,9 +43,13 @@ jobs:
             test "$(git hash-object proof/Phil/Verification/P9G3SteveGetSelectedTraceRefinement.v)" = 153df9ee3be860a0da92a07a478459e8819f666b
             test "$(git hash-object test/P9G3SelectedInputValidatorMain.hs)" = 314031c358713fc3d1e50189b1d30f29a2e4d06e
             git diff --name-status "$P9_INTEGRATION_BASE" HEAD
-            test "$(git diff --name-only "$P9_INTEGRATION_BASE" HEAD | wc -l)" -eq 4
-            test "$(git diff --diff-filter=ACMRTUXB --name-only "$P9_INTEGRATION_BASE" HEAD | sort)" = "$(printf '%s\n' .github/workflows/p9-g3-selected-trace-refinement.yml docs/phase-1/p9-g3-selected-execution-contract-v1.md proof/Phil/Verification/P9G3SteveGetSelectedTraceRefinement.v test/P9G3SelectedInputValidatorMain.hs | sort)"
-            test -z "$(git diff --diff-filter=CDMRTUXB --name-only "$P9_INTEGRATION_BASE" HEAD)"
+            path_count="$(git diff --name-only "$P9_INTEGRATION_BASE" HEAD | wc -l)"
+            test "$path_count" -eq 4
+            paths_seen="$(git diff --diff-filter=ACMRTUXB --name-only "$P9_INTEGRATION_BASE" HEAD | sort)"
+            paths_expected="$(printf '%s\n' .github/workflows/p9-g3-selected-trace-refinement.yml docs/phase-1/p9-g3-selected-execution-contract-v1.md proof/Phil/Verification/P9G3SteveGetSelectedTraceRefinement.v test/P9G3SelectedInputValidatorMain.hs | sort)"
+            test "$paths_seen" = "$paths_expected"
+            non_additions="$(git diff --diff-filter=CDMRTUXB --name-only "$P9_INTEGRATION_BASE" HEAD)"
+            test -z "$non_additions"
           else
             echo "P9 historical tranche scope NOT APPLICABLE; focused regression only."
           fi
@@ -61,14 +65,29 @@ jobs:
           p=proof/Phil/Verification
           test "$(git hash-object "$p/FSEM05SteveGetSelectedSourceEvents.v")" = f1adb45b30b6b72df3b0979df66b8e281f9dc748
           test "$(git hash-object "$p/FSEM06SteveGetSelectedCorePayloadRefinement.v")" = e00f82fa35d875496a93a2b394ab7375687e7a0a
-          ! grep -En '(^|[[:space:]])(Axiom|Admitted|Parameter)[[:space:].]' "$p/P9G3SteveGetSelectedTraceRefinement.v"
+          if grep -En '(^|[[:space:]])(Axiom|Admitted|Parameter)[[:space:].]' "$p/P9G3SteveGetSelectedTraceRefinement.v"; then
+            echo "Unexpected proof admission or parameter" >&2
+            exit 1
+          else
+            grep_status=$?
+            [ "$grep_status" -eq 1 ] || exit "$grep_status"
+          fi
           rocq c -Q proof/Phil Phil "$p/FSEM05SteveGetSelectedSourceEvents.v" | tee /tmp/p9-05.log
           rocq c -Q proof/Phil Phil "$p/FSEM06SteveGetSelectedCorePayloadRefinement.v" | tee /tmp/p9-06.log
           rocq c -Q proof/Phil Phil "$p/P9G3SteveGetSelectedTraceRefinement.v" | tee /tmp/p9-proof.log
-          test "$(grep -c 'Closed under the global context' /tmp/p9-05.log)" -eq 20
-          test "$(grep -c 'Closed under the global context' /tmp/p9-06.log)" -eq 32
-          test "$(grep -c 'Closed under the global context' /tmp/p9-proof.log)" -eq 22
-          ! grep -q 'Axioms:' /tmp/p9-05.log /tmp/p9-06.log /tmp/p9-proof.log
+          check_count="$(grep -c 'Closed under the global context' /tmp/p9-05.log)"
+          test "$check_count" -eq 20
+          check_count="$(grep -c 'Closed under the global context' /tmp/p9-06.log)"
+          test "$check_count" -eq 32
+          check_count="$(grep -c 'Closed under the global context' /tmp/p9-proof.log)"
+          test "$check_count" -eq 22
+          if grep -q 'Axioms:' /tmp/p9-05.log /tmp/p9-06.log /tmp/p9-proof.log; then
+            echo "Unexpected axioms in assumption output" >&2
+            exit 1
+          else
+            grep_status=$?
+            [ "$grep_status" -eq 1 ] || exit "$grep_status"
+          fi
           rocq check -Q proof/Phil Phil Phil.Verification.FSEM05SteveGetSelectedSourceEvents Phil.Verification.FSEM06SteveGetSelectedCorePayloadRefinement Phil.Verification.P9G3SteveGetSelectedTraceRefinement
           sha256sum examples/steve/get.phil "$p"/{FSEM05SteveGetSelectedSourceEvents,FSEM06SteveGetSelectedCorePayloadRefinement,P9G3SteveGetSelectedTraceRefinement}.{v,vo} /tmp/p9-{05,06,proof}.log
           mkdir -p /tmp/p9-extracted
