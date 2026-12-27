@@ -112,6 +112,7 @@ main = do
     , test "closed U32 first refusal distinguishes an overflowing operation from a literal in the other operand" closedCompetingLiteralOperation
     , test "closed U32 decimal admission never truncates at 64 or 128 bits" closedWideDecimalLiteral
     , test "closed U32 keeps supplementary-plane operand identity and CRLF byte extents" closedSupplementaryPlaneOperands
+    , test "closed U32 binds target-specific arithmetic modules and text independently of source order" closedTargetArithmeticReplay
     , test "closed U32 multiplication admits the exact last quotient and refuses the next before repair" closedProductQuotientBoundary
     , test "closed U32 rejects equal-result arithmetic operator substitution in all evidence layers" closedEqualResultOperatorReplay
     , test "closed U32 admits exact additive complements and refuses one-step repaired range failures" closedAdditiveThresholds
@@ -4657,5 +4658,91 @@ closedSupplementaryPlaneOperands = all check supportedCompilerTargets
                        (N1BRaw tag otherGraph otherLLVM otherBytes [src,otherG,otherM,otherT]) == ssaRefusal
                   && verifyN1BRaw target file source
                        (N1BRaw otherTag graph llvm bytes [otherSrc,g,m,t]) == ssaRefusal
+              _ -> False
+        _ -> False
+
+
+-- Both target profiles consume precisely the same checked ordered U32 graph.
+-- Their LLVM module and text commitments are nevertheless separate authority
+-- boundaries. Exercise a maximum-valued result with distinct equal operands,
+-- then try internally digest-consistent cross-target layer substitutions.
+-- The bad sources also pin the first range refusal before a target replay
+-- can be diagnosed, including the later addition after a valid subtraction.
+closedTargetArithmeticReplay :: Bool
+closedTargetArithmeticReplay = all exercise
+  [(target,other) | target <- supportedCompilerTargets,
+                   other <- supportedCompilerTargets, target /= other]
+  where
+    file = "closed-target-arithmetic-replay.phil"
+    fixture a b swapped = arithSource
+      ("let a=" <> a <> "; let b=" <> b <> "; let c=2147483647; return "
+        <> (if swapped then "(b-a)+(a+c);" else "(a-b)+(b+c);"))
+    source = fixture "2147483648" "2147483648" False
+    alternate = fixture "2147483648" "2147483648" True
+    extent i j start end = UIntExtent i j start end start end
+    fails site whole operator op lhs rhs result = RunnableClosedUIntError
+      (ClosedUIntOperation site whole operator op lhs rhs result
+        (ClosedUIntResultOutOfRange 32 result))
+    negative =
+      [ (fixture "2147483647" "2147483648" False,
+          fails "s3:rLG" (extent 22 25 92 95) (extent 23 24 93 94)
+            ClosedUIntSubtract 2147483647 2147483648 (-1))
+      , (fixture "2147483649" "2147483648" False,
+          fails "s3:r" (extent 21 32 91 102) (extent 26 27 96 97)
+            ClosedUIntAdd 1 4294967295 4294967296)
+      , (fixture "2147483649" "2147483649" False,
+          fails "s3:rRG" (extent 28 31 98 101) (extent 29 30 99 100)
+            ClosedUIntAdd 2147483649 2147483647 4294967296) ]
+    rows swapped =
+      [ "define i32 @main() {", "entry:"
+      , "  %n1b0 = add i32 0, 2147483648"
+      , "  %n1b1 = add i32 0, 2147483648"
+      , "  %n1b2 = add i32 0, 2147483647"
+      , "  %n1b3 = sub i32 " <> (if swapped then "%n1b1, %n1b0" else "%n1b0, %n1b1")
+      , "  %n1b4 = add i32 " <> (if swapped then "%n1b0, %n1b2" else "%n1b1, %n1b2")
+      , "  %n1b5 = add i32 %n1b3, %n1b4", "  ret i32 %n1b5", "}" ]
+    ssaRefusal = Left (RunnableClosedUIntError
+      (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+    projectionRefusal = Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+    exercise (target,other) =
+      case (compileRunnableForTarget target file source, compileRunnableForTarget other file source,
+            compileRunnableForTarget target file alternate,
+            compileN1BForTarget target file source, compileN1BForTarget other file source,
+            compileN1BForTarget other file alternate) of
+        (Right one,Right two,Right changed,Right oneSSA,Right twoSSA,Right changedSSA) ->
+          let artifact = runnableSystemsArtifact one
+              refuses (bad,err) =
+                compileRunnableForTarget target file bad == Left err
+                  && verifyRunnableSourceProjection file bad artifact == Left err
+                  && compileN1BForTarget target file bad == Left err
+                  && verifyN1BRaw target file bad (n1bRaw twoSSA) == Left err
+          in all (arithResult 4294967295) [one,two,changed]
+            && artifact == runnableSystemsArtifact two
+            && systemsArtifactProgram artifact ==
+                 systemsArtifactProgram (runnableSystemsArtifact changed)
+            && verifyRunnableSourceProjection file source artifact == Right ()
+            && verifyRunnableSourceProjection file alternate (runnableSystemsArtifact changed) == Right ()
+            && verifyRunnableSourceProjection file source (runnableSystemsArtifact changed) == projectionRefusal
+            && drop 2 (Text.lines (n1bLLVMText oneSSA)) == rows False
+            && drop 2 (Text.lines (n1bLLVMText twoSSA)) == rows False
+            && drop 2 (Text.lines (n1bLLVMText changedSSA)) == rows True
+            && verifyN1BRaw target file source (n1bRaw oneSSA) == Right oneSSA
+            && verifyN1BRaw other file source (n1bRaw twoSSA) == Right twoSSA
+            && verifyN1BRaw other file alternate (n1bRaw changedSSA) == Right changedSSA
+            && all refuses negative
+            && case (n1bRaw oneSSA,n1bRaw twoSSA,n1bRaw changedSSA) of
+              (N1BRaw tag graph llvm bytes [src,g,m,t],
+               N1BRaw otherTag otherGraph otherLLVM otherBytes [otherSrc,otherG,otherM,otherT],
+               N1BRaw altTag altGraph altLLVM altBytes [altSrc,altG,altM,altT]) ->
+                tag == otherTag && tag == altTag && graph == otherGraph
+                  && src == otherSrc && g == otherG && llvm /= otherLLVM && bytes /= otherBytes
+                  && m /= otherM && t /= otherT && altSrc /= src && altGraph /= graph
+                  && all (\raw -> verifyN1BRaw target file source raw == ssaRefusal)
+                    [ N1BRaw tag graph otherLLVM bytes [src,g,otherM,t]
+                    , N1BRaw tag graph llvm otherBytes [src,g,m,otherT]
+                    , N1BRaw tag graph otherLLVM otherBytes [src,g,otherM,otherT]
+                    , N1BRaw tag altGraph altLLVM altBytes [src,altG,altM,altT] ]
+                  && verifyN1BRaw other file source
+                       (N1BRaw tag altGraph altLLVM altBytes [src,altG,altM,altT]) == ssaRefusal
               _ -> False
         _ -> False
