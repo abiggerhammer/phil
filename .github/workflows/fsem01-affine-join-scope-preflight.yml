@@ -105,6 +105,9 @@ jobs:
             proof/Phil/Surface/SurfaceSourceAffineJoinScopeBridge.v; then
             echo "Unproved FSEM branch join statement" >&2
             exit 1
+          else
+            grep_status=$?
+            [ "$grep_status" -eq 1 ] || exit "$grep_status"
           fi
           sha256sum proof/Phil/Surface/SurfaceSourceAffineJoinScopeBridge.v \
             proof/Phil/Surface/SurfaceSourceAffineJoinScopeBridge.vo
