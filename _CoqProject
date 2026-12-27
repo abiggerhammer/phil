@@ -73,3 +73,4 @@ proof/Phil/Surface/ClosedU32Cancellation.v
 proof/Phil/Surface/ClosedU32OperandTrace.v
 proof/Phil/Surface/ClosedU32ReplacementValue.v
 proof/Phil/Surface/ClosedU32AliasTrace.v
+proof/Phil/Surface/ClosedU32ReadValues.v
