@@ -771,3 +771,263 @@ Print Assumptions p8_h9_compare_bytes_common_prefix.
 Print Assumptions p8_h9_compare_bytes_proper_prefix.
 Print Assumptions p8_h9_pairwise_implies_adjacent_members.
 Print Assumptions p8_h9_pairwise_implies_adjacent_keys.
+
+From Phil.Verification Require Import P8D1UnicodeStreamModel.
+
+Section P8H9D2TextRoundtrip.
+
+(* Each payload is converted in isolation. Constructors, list positions,
+   and record key/value attachment are preserved, even for forms that
+   have yet to pass D2's strict ordering checks. *)
+Fixpoint p8_h9_convert_text_form (convert : list nat -> option (list nat))
+  (f : P8D2Form) {struct f} : option P8D2Form :=
+  match f with
+  | P8D2Atom text => option_map P8D2Atom (convert text)
+  | P8D2Ordered xs => option_map P8D2Ordered (p8_h9_convert_text_forms convert xs)
+  | P8D2Unordered xs => option_map P8D2Unordered (p8_h9_convert_text_forms convert xs)
+  | P8D2Record xs => option_map P8D2Record (p8_h9_convert_text_fields convert xs)
+  end
+with p8_h9_convert_text_forms (convert : list nat -> option (list nat))
+  (xs : P8D2Forms) {struct xs} : option P8D2Forms :=
+  match xs with
+  | P8D2Nil => Some P8D2Nil
+  | P8D2Cons x tail =>
+      match p8_h9_convert_text_form convert x with
+      | Some y => option_map (P8D2Cons y) (p8_h9_convert_text_forms convert tail)
+      | None => None
+      end
+  end
+with p8_h9_convert_text_fields (convert : list nat -> option (list nat))
+  (xs : P8D2Fields) {struct xs} : option P8D2Fields :=
+  match xs with
+  | P8D2FieldNil => Some P8D2FieldNil
+  | P8D2FieldCons key value tail =>
+      match convert key, p8_h9_convert_text_form convert value with
+      | Some key', Some value' =>
+          option_map (P8D2FieldCons key' value') (p8_h9_convert_text_fields convert tail)
+      | _, _ => None
+      end
+  end.
+
+Local Fixpoint p8_h9_convert_text_form_inverse
+  (forward backward : list nat -> option (list nat))
+  (inverse : forall x y, forward x = Some y -> backward y = Some x)
+  (f : P8D2Form) {struct f} :
+  forall result, p8_h9_convert_text_form forward f = Some result ->
+    p8_h9_convert_text_form backward result = Some f
+with p8_h9_convert_text_forms_inverse
+  (forward backward : list nat -> option (list nat))
+  (inverse : forall x y, forward x = Some y -> backward y = Some x)
+  (xs : P8D2Forms) {struct xs} :
+  forall result, p8_h9_convert_text_forms forward xs = Some result ->
+    p8_h9_convert_text_forms backward result = Some xs
+with p8_h9_convert_text_fields_inverse
+  (forward backward : list nat -> option (list nat))
+  (inverse : forall x y, forward x = Some y -> backward y = Some x)
+  (xs : P8D2Fields) {struct xs} :
+  forall result, p8_h9_convert_text_fields forward xs = Some result ->
+    p8_h9_convert_text_fields backward result = Some xs.
+Proof.
+  - destruct f as [text|xs|xs|xs]; intros result Converted;
+      cbn [p8_h9_convert_text_form] in Converted.
+    + destruct (forward text) as [text'|] eqn:Text; inversion Converted; subst.
+      cbn [p8_h9_convert_text_form]. now rewrite (inverse _ _ Text).
+    + destruct (p8_h9_convert_text_forms forward xs) as [xs'|] eqn:Members;
+        inversion Converted; subst.
+      cbn [p8_h9_convert_text_form].
+      now rewrite (p8_h9_convert_text_forms_inverse forward backward inverse xs xs' Members).
+    + destruct (p8_h9_convert_text_forms forward xs) as [xs'|] eqn:Members;
+        inversion Converted; subst.
+      cbn [p8_h9_convert_text_form].
+      now rewrite (p8_h9_convert_text_forms_inverse forward backward inverse xs xs' Members).
+    + destruct (p8_h9_convert_text_fields forward xs) as [xs'|] eqn:Fields;
+        inversion Converted; subst.
+      cbn [p8_h9_convert_text_form].
+      now rewrite (p8_h9_convert_text_fields_inverse forward backward inverse xs xs' Fields).
+  - destruct xs as [|x tail]; intros result Converted;
+      cbn [p8_h9_convert_text_forms] in Converted.
+    + now inversion Converted.
+    + destruct (p8_h9_convert_text_form forward x) as [x'|] eqn:Member;
+        try discriminate.
+      destruct (p8_h9_convert_text_forms forward tail) as [tail'|] eqn:Tail;
+        inversion Converted; subst.
+      cbn [p8_h9_convert_text_forms].
+      rewrite (p8_h9_convert_text_form_inverse forward backward inverse x x' Member).
+      now rewrite (p8_h9_convert_text_forms_inverse forward backward inverse tail tail' Tail).
+  - destruct xs as [|key value tail]; intros result Converted;
+      cbn [p8_h9_convert_text_fields] in Converted.
+    + now inversion Converted.
+    + destruct (forward key) as [key'|] eqn:Key; try discriminate.
+      destruct (p8_h9_convert_text_form forward value) as [value'|] eqn:Value;
+        try discriminate.
+      destruct (p8_h9_convert_text_fields forward tail) as [tail'|] eqn:Tail;
+        inversion Converted; subst.
+      cbn [p8_h9_convert_text_fields].
+      rewrite (inverse _ _ Key).
+      rewrite (p8_h9_convert_text_form_inverse forward backward inverse value value' Value).
+      now rewrite (p8_h9_convert_text_fields_inverse forward backward inverse tail tail' Tail).
+Qed.
+
+Definition p8_h9_encode_numeric_text (scalars : list nat) : option (list nat) :=
+  if forallb p8_unicode_scalar scalars then
+    Some (p8_d1_encode (map p8_h8_encode_scalar scalars))
+  else None.
+
+Definition p8_h9_decode_numeric_text (bytes : list nat) : option (list nat) :=
+  option_map (map p8_utf8_scalar_value) (p8_d1_decode bytes).
+
+Local Lemma p8_h9_encode_numeric_text_inverse : forall scalars bytes,
+  p8_h9_encode_numeric_text scalars = Some bytes ->
+  p8_h9_decode_numeric_text bytes = Some scalars.
+Proof.
+  intros scalars bytes Encoded.
+  unfold p8_h9_encode_numeric_text in Encoded.
+  destruct (forallb p8_unicode_scalar scalars) eqn:Valid; inversion Encoded; subst.
+  assert (p8_d1_valid (map p8_h8_encode_scalar scalars) = true) as Wellformed.
+  { unfold p8_d1_valid. apply forallb_forall.
+    intros s InMap. apply in_map_iff in InMap as [n [<- InScalars]].
+    apply p8_h8_numeric_encoder_wellformed.
+    exact (proj1 (forallb_forall _ _) Valid n InScalars). }
+  unfold p8_h9_decode_numeric_text.
+  rewrite (p8_d1_stream_roundtrip _ Wellformed). cbn [option_map].
+  f_equal. rewrite map_map.
+  clear Encoded Valid Wellformed.
+  induction scalars as [|s tail IH]; cbn [map].
+  - reflexivity.
+  - now rewrite p8_h8_numeric_encoder_value, IH.
+Qed.
+
+Local Lemma p8_h9_decode_numeric_text_inverse : forall bytes scalars,
+  p8_h9_decode_numeric_text bytes = Some scalars ->
+  p8_h9_encode_numeric_text scalars = Some bytes.
+Proof.
+  intros bytes scalars Decoded.
+  unfold p8_h9_decode_numeric_text in Decoded.
+  destruct (p8_d1_decode bytes) as [octets|] eqn:Decode; inversion Decoded; subst.
+  apply p8_d1_stream_canonical_acceptance in Decode as [Valid Encoded].
+  unfold p8_d1_valid in Valid.
+  assert (forallb p8_unicode_scalar (map p8_utf8_scalar_value octets) = true)
+    as AdmittedScalars.
+  { apply forallb_forall.
+    intros n InMap. apply in_map_iff in InMap as [s [<- InOctets]].
+    apply p8_h8_c1_valid_scalar_value.
+    exact (proj1 (forallb_forall _ _) Valid s InOctets). }
+  unfold p8_h9_encode_numeric_text. rewrite AdmittedScalars, map_map.
+  assert (map (fun s => p8_h8_encode_scalar (p8_utf8_scalar_value s)) octets = octets)
+    as Reencode.
+  { clear Encoded Decoded AdmittedScalars.
+    induction octets as [|s tail IH]; cbn [map].
+    - reflexivity.
+    - cbn [forallb] in Valid. apply andb_true_iff in Valid as [Head Tail].
+      now rewrite (p8_h8_encoder_c1_inverse _ Head), (IH Tail). }
+  now rewrite Reencode, Encoded.
+Qed.
+
+Definition p8_h9_encode_numeric_form := p8_h9_convert_text_form p8_h9_encode_numeric_text.
+Definition p8_h9_decode_numeric_form := p8_h9_convert_text_form p8_h9_decode_numeric_text.
+
+Theorem p8_h9_d2_numeric_text_roundtrip : forall scalars bytes,
+  p8_h9_encode_numeric_form scalars = Some bytes <->
+  p8_h9_decode_numeric_form bytes = Some scalars.
+Proof.
+  intros scalars bytes. split.
+  - exact (p8_h9_convert_text_form_inverse _ _ p8_h9_encode_numeric_text_inverse scalars bytes).
+  - exact (p8_h9_convert_text_form_inverse _ _ p8_h9_decode_numeric_text_inverse bytes scalars).
+Qed.
+
+(* D2 acceptance guarantees successful structural decoding, including
+   every record key. Sorting predicates impose no further codec checks. *)
+Local Fixpoint p8_h9_valid_form_decodable (f : P8D2Form) {struct f} :
+  p8_d2_valid_form f = true ->
+  exists decoded, p8_h9_convert_text_form p8_h9_decode_numeric_text f = Some decoded
+with p8_h9_valid_forms_decodable (xs : P8D2Forms) {struct xs} :
+  p8_d2_valid_forms xs = true ->
+  exists decoded, p8_h9_convert_text_forms p8_h9_decode_numeric_text xs = Some decoded
+with p8_h9_valid_fields_decodable (xs : P8D2Fields) {struct xs} :
+  p8_d2_valid_fields xs = true ->
+  exists decoded, p8_h9_convert_text_fields p8_h9_decode_numeric_text xs = Some decoded.
+Proof.
+  - destruct f as [text|xs|xs|xs]; intro Valid.
+    + change (p8_d2_text_valid text = true) in Valid. unfold p8_d2_text_valid in Valid.
+      destruct (p8_d1_decode text) as [octets|] eqn:Decode; try discriminate.
+      cbn [p8_h9_convert_text_form]. unfold p8_h9_decode_numeric_text.
+      rewrite Decode. eexists. reflexivity.
+    + destruct (p8_h9_valid_forms_decodable xs Valid) as [ys Members].
+      cbn [p8_h9_convert_text_form]. rewrite Members. eexists. reflexivity.
+    + cbn [p8_d2_valid_form] in Valid. apply andb_true_iff in Valid as [_ Valid].
+      destruct (p8_h9_valid_forms_decodable xs Valid) as [ys Members].
+      cbn [p8_h9_convert_text_form]. rewrite Members. eexists. reflexivity.
+    + cbn [p8_d2_valid_form] in Valid. apply andb_true_iff in Valid as [_ Valid].
+      destruct (p8_h9_valid_fields_decodable xs Valid) as [ys Fields].
+      cbn [p8_h9_convert_text_form]. rewrite Fields. eexists. reflexivity.
+  - destruct xs as [|x tail]; intro Valid.
+    + eexists. reflexivity.
+    + cbn [p8_d2_valid_forms] in Valid. apply andb_true_iff in Valid as [Member Tail].
+      destruct (p8_h9_valid_form_decodable x Member) as [x' HeadConverted].
+      destruct (p8_h9_valid_forms_decodable tail Tail) as [tail' TailConverted].
+      cbn [p8_h9_convert_text_forms]. rewrite HeadConverted, TailConverted.
+      eexists. reflexivity.
+  - destruct xs as [|key value tail]; intro Valid.
+    + eexists. reflexivity.
+    + cbn [p8_d2_valid_fields] in Valid.
+      apply andb_true_iff in Valid as [Head Tail].
+      apply andb_true_iff in Head as [Key Value].
+      unfold p8_d2_text_valid in Key.
+      destruct (p8_d1_decode key) as [octets|] eqn:Decode; try discriminate.
+      destruct (p8_h9_valid_form_decodable value Value) as [value' ValueConverted].
+      destruct (p8_h9_valid_fields_decodable tail Tail) as [tail' TailConverted].
+      cbn [p8_h9_convert_text_fields]. rewrite ValueConverted.
+      unfold p8_h9_decode_numeric_text at 1. rewrite Decode, TailConverted. eexists. reflexivity.
+Qed.
+
+Corollary p8_h9_d2_valid_form_has_unique_numeric_preimage : forall bytes,
+  p8_d2_valid_form bytes = true ->
+  exists scalars, p8_h9_encode_numeric_form scalars = Some bytes /\
+    forall other, p8_h9_encode_numeric_form other = Some bytes -> other = scalars.
+Proof.
+  intros bytes Valid.
+  destruct (p8_h9_valid_form_decodable bytes Valid) as [scalars Decoded].
+  change (p8_h9_decode_numeric_form bytes = Some scalars) in Decoded.
+  exists scalars. split.
+  - now apply p8_h9_d2_numeric_text_roundtrip.
+  - intros other Encoded. apply p8_h9_d2_numeric_text_roundtrip in Encoded.
+    now rewrite Decoded in Encoded; inversion Encoded.
+Qed.
+
+Example p8_h9_d2_nested_text_roundtrip_non_ascii_prefix :
+  p8_h9_decode_numeric_form
+    (P8D2Record
+      (P8D2FieldCons [195; 169]
+        (P8D2Ordered (P8D2Cons (P8D2Atom [0; 195; 169]) P8D2Nil))
+        (P8D2FieldCons [195; 169; 0]
+          (P8D2Unordered (P8D2Cons (P8D2Atom [194; 128]) P8D2Nil))
+          P8D2FieldNil))) =
+  Some (P8D2Record
+    (P8D2FieldCons [233]
+      (P8D2Ordered (P8D2Cons (P8D2Atom [0; 233]) P8D2Nil))
+      (P8D2FieldCons [233; 0]
+        (P8D2Unordered (P8D2Cons (P8D2Atom [128]) P8D2Nil))
+        P8D2FieldNil))).
+Proof. vm_compute. reflexivity. Qed.
+
+Example p8_h9_d2_bad_nested_record_key_rejected :
+  p8_h9_decode_numeric_form
+    (P8D2Ordered (P8D2Cons (P8D2Atom [195; 169])
+      (P8D2Cons (P8D2Record (P8D2FieldCons [237; 160; 128]
+        (P8D2Atom []) P8D2FieldNil)) P8D2Nil))) = None.
+Proof. vm_compute. reflexivity. Qed.
+
+Print Assumptions p8_h9_convert_text_form_inverse.
+Print Assumptions p8_h9_convert_text_forms_inverse.
+Print Assumptions p8_h9_convert_text_fields_inverse.
+Print Assumptions p8_h9_encode_numeric_text_inverse.
+Print Assumptions p8_h9_decode_numeric_text_inverse.
+Print Assumptions p8_h9_d2_numeric_text_roundtrip.
+Print Assumptions p8_h9_valid_form_decodable.
+Print Assumptions p8_h9_valid_forms_decodable.
+Print Assumptions p8_h9_valid_fields_decodable.
+Print Assumptions p8_h9_d2_valid_form_has_unique_numeric_preimage.
+Print Assumptions p8_h9_d2_nested_text_roundtrip_non_ascii_prefix.
+Print Assumptions p8_h9_d2_bad_nested_record_key_rejected.
+
+End P8H9D2TextRoundtrip.
