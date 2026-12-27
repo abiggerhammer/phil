@@ -4214,3 +4214,151 @@ Print Assumptions p8_h9_normalize_refusal_injective_on_valid_text.
 Print Assumptions p8_h9_normalize_injective_on_valid_text_renormalizes.
 Print Assumptions p8_h9_compare_normalized_eq_injective_on_valid_text.
 Print Assumptions p8_h9_nonmonotone_valid_injection_collapses_only_malformed.
+
+Section P8H9SubtreeReplacement.
+
+(* The hole is a form position. A field frame fixes the key as well as
+   every sibling, so filling the hole cannot change its key attachment. *)
+Inductive p8_h9_form_context : Type :=
+| P8H9Hole : p8_h9_form_context
+| P8H9OrderedAt : p8_h9_member_context -> p8_h9_form_context
+| P8H9UnorderedAt : p8_h9_member_context -> p8_h9_form_context
+| P8H9RecordAt : p8_h9_field_context -> p8_h9_form_context
+with p8_h9_member_context : Type :=
+| P8H9MemberHere : p8_h9_form_context -> P8D2Forms -> p8_h9_member_context
+| P8H9MemberAfter : P8D2Form -> p8_h9_member_context -> p8_h9_member_context
+with p8_h9_field_context : Type :=
+| P8H9FieldHere :
+    list nat -> p8_h9_form_context -> P8D2Fields -> p8_h9_field_context
+| P8H9FieldAfter :
+    list nat -> P8D2Form -> p8_h9_field_context -> p8_h9_field_context.
+
+Fixpoint p8_h9_fill_form (ctx : p8_h9_form_context) (f : P8D2Form) : P8D2Form :=
+  match ctx with
+  | P8H9Hole => f
+  | P8H9OrderedAt members => P8D2Ordered (p8_h9_fill_members members f)
+  | P8H9UnorderedAt members => P8D2Unordered (p8_h9_fill_members members f)
+  | P8H9RecordAt fields => P8D2Record (p8_h9_fill_fields fields f)
+  end
+with p8_h9_fill_members (ctx : p8_h9_member_context) (f : P8D2Form) : P8D2Forms :=
+  match ctx with
+  | P8H9MemberHere here tail => P8D2Cons (p8_h9_fill_form here f) tail
+  | P8H9MemberAfter head rest => P8D2Cons head (p8_h9_fill_members rest f)
+  end
+with p8_h9_fill_fields (ctx : p8_h9_field_context) (f : P8D2Form) : P8D2Fields :=
+  match ctx with
+  | P8H9FieldHere key here tail => P8D2FieldCons key (p8_h9_fill_form here f) tail
+  | P8H9FieldAfter key value rest =>
+      P8D2FieldCons key value (p8_h9_fill_fields rest f)
+  end.
+
+(* Raw comparison reaches the hole through equal prefixes. On a tie it
+   compares identical suffixes, even if the shared context is malformed. *)
+Fixpoint p8_h9_compare_filled_form (ctx : p8_h9_form_context) {struct ctx} :
+  forall x y,
+    p8_d2_compare_form (p8_h9_fill_form ctx x) (p8_h9_fill_form ctx y) =
+    p8_d2_compare_form x y
+with p8_h9_compare_filled_members (ctx : p8_h9_member_context) {struct ctx} :
+  forall x y,
+    p8_d2_compare_forms (p8_h9_fill_members ctx x) (p8_h9_fill_members ctx y) =
+    p8_d2_compare_form x y
+with p8_h9_compare_filled_fields (ctx : p8_h9_field_context) {struct ctx} :
+  forall x y,
+    p8_d2_compare_fields (p8_h9_fill_fields ctx x) (p8_h9_fill_fields ctx y) =
+    p8_d2_compare_form x y.
+Proof.
+  - destruct ctx; intros x y; cbn.
+    + reflexivity.
+    + apply p8_h9_compare_filled_members.
+    + apply p8_h9_compare_filled_members.
+    + apply p8_h9_compare_filled_fields.
+  - destruct ctx as [here tail | head rest]; intros x y; cbn.
+    + rewrite (p8_h9_compare_filled_form here x y).
+      destruct (p8_d2_compare_form x y); cbn;
+        auto using p8_h9_compare_forms_reflexive.
+    + rewrite (p8_h9_compare_form_reflexive head).
+      apply p8_h9_compare_filled_members.
+  - destruct ctx as [key here tail | key head rest]; intros x y; cbn;
+      rewrite (p8_h9_compare_bytes_reflexive key).
+    + rewrite (p8_h9_compare_filled_form here x y).
+      destruct (p8_d2_compare_form x y); cbn;
+        auto using p8_h9_compare_fields_reflexive.
+    + rewrite (p8_h9_compare_form_reflexive head).
+      apply p8_h9_compare_filled_fields.
+Qed.
+
+(* Equal subtree normalization results are interchangeable, including
+   refusal and collisions discovered later in an enclosing collection. *)
+Fixpoint p8_h9_normalize_filled_form (ctx : p8_h9_form_context) {struct ctx} :
+  forall x y, p8_h9_normalize_form x = p8_h9_normalize_form y ->
+    p8_h9_normalize_form (p8_h9_fill_form ctx x) =
+    p8_h9_normalize_form (p8_h9_fill_form ctx y)
+with p8_h9_normalize_filled_members (ctx : p8_h9_member_context) {struct ctx} :
+  forall x y, p8_h9_normalize_form x = p8_h9_normalize_form y ->
+    p8_h9_normalize_children (p8_h9_fill_members ctx x) =
+    p8_h9_normalize_children (p8_h9_fill_members ctx y)
+with p8_h9_normalize_filled_fields (ctx : p8_h9_field_context) {struct ctx} :
+  forall x y, p8_h9_normalize_form x = p8_h9_normalize_form y ->
+    p8_h9_normalize_values (p8_h9_fill_fields ctx x) =
+    p8_h9_normalize_values (p8_h9_fill_fields ctx y).
+Proof.
+  - destruct ctx as [|members|members|fields]; intros x y Normalized; cbn.
+    + exact Normalized.
+    + now rewrite (p8_h9_normalize_filled_members members x y Normalized).
+    + now rewrite (p8_h9_normalize_filled_members members x y Normalized).
+    + now rewrite (p8_h9_normalize_filled_fields fields x y Normalized).
+  - destruct ctx as [here tail | head rest]; intros x y Normalized; cbn.
+    + now rewrite (p8_h9_normalize_filled_form here x y Normalized).
+    + now rewrite (p8_h9_normalize_filled_members rest x y Normalized).
+  - destruct ctx as [key here tail | key head rest]; intros x y Normalized; cbn.
+    + now rewrite (p8_h9_normalize_filled_form here x y Normalized).
+    + now rewrite (p8_h9_normalize_filled_fields rest x y Normalized).
+Qed.
+
+Corollary p8_h9_normalize_filled_representative : forall ctx x result,
+  p8_h9_normalize_form x = Some result ->
+  p8_h9_normalize_form (p8_h9_fill_form ctx x) =
+  p8_h9_normalize_form (p8_h9_fill_form ctx result).
+Proof.
+  intros ctx x result Normalized.
+  apply p8_h9_normalize_filled_form.
+  rewrite Normalized. symmetry.
+  exact (p8_h9_normalize_idempotent x result Normalized).
+Qed.
+
+Example p8_h9_filled_record_compares_non_ascii_prefix_after_ties :
+  let key := [195; 169] in
+  let malformed := P8D2Atom [192; 128] in
+  let ctx :=
+    P8H9RecordAt (P8H9FieldAfter key malformed
+      (P8H9FieldHere (key ++ [0])
+        (P8H9OrderedAt (P8H9MemberAfter malformed
+          (P8H9MemberHere P8H9Hole (P8D2Cons malformed P8D2Nil))))
+        P8D2FieldNil)) in
+  p8_d2_compare_form (p8_h9_fill_form ctx (P8D2Atom key))
+    (p8_h9_fill_form ctx (P8D2Atom (key ++ [0]))) = Lt.
+Proof. reflexivity. Qed.
+
+Example p8_h9_filled_unordered_collision_survives_subtree_normalization :
+  let x := P8D2Atom [195; 169] in
+  let y := P8D2Atom [195; 169; 0] in
+  let original := P8D2Unordered (P8D2Cons y (P8D2Cons x P8D2Nil)) in
+  let normalized := P8D2Unordered (P8D2Cons x (P8D2Cons y P8D2Nil)) in
+  let ctx := P8H9UnorderedAt
+    (P8H9MemberAfter normalized (P8H9MemberHere P8H9Hole P8D2Nil)) in
+  p8_h9_normalize_form original = Some normalized /\
+  p8_h9_normalize_form (p8_h9_fill_form ctx original) = None /\
+  p8_h9_normalize_form (p8_h9_fill_form ctx normalized) = None.
+Proof. repeat split; reflexivity. Qed.
+
+End P8H9SubtreeReplacement.
+
+Print Assumptions p8_h9_compare_filled_form.
+Print Assumptions p8_h9_compare_filled_members.
+Print Assumptions p8_h9_compare_filled_fields.
+Print Assumptions p8_h9_normalize_filled_form.
+Print Assumptions p8_h9_normalize_filled_members.
+Print Assumptions p8_h9_normalize_filled_fields.
+Print Assumptions p8_h9_normalize_filled_representative.
+Print Assumptions p8_h9_filled_record_compares_non_ascii_prefix_after_ties.
+Print Assumptions p8_h9_filled_unordered_collision_survives_subtree_normalization.
