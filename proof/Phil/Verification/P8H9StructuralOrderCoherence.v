@@ -5001,3 +5001,118 @@ Print Assumptions p8_h9_numeric_ordered_members_utf8.
 Print Assumptions p8_h9_numeric_ordered_fields_utf8.
 Print Assumptions p8_h9_numeric_normalization_utf8.
 Print Assumptions p8_h9_numeric_normalization_domain_utf8.
+
+Section P8H9NumericCanonicalComparison.
+
+(* A scalar representative is encodable, recursively ordered, and an
+   allowed rearrangement of the input. This specification uses no byte
+   comparison or normalization. *)
+Definition p8_h9_numeric_normal_form (source result : P8D2Form) : Prop :=
+  (exists encoded, p8_h9_encode_numeric_form result = Some encoded) /\
+  p8_h9_numeric_ordered_form result = true /\
+  p8_h9_rearranged source result.
+
+Local Lemma p8_h9_numeric_preimage_of_normalized : forall source bytes result,
+  p8_h9_encode_numeric_form source = Some bytes ->
+  p8_h9_normalize_form bytes = Some result ->
+  exists canonical,
+    p8_h9_encode_numeric_form canonical = Some result /\
+    p8_h9_numeric_normal_form source canonical.
+Proof.
+  intros source bytes result Encoded Normal.
+  pose proof (p8_h9_normalize_form_sound _ _ Normal) as Valid.
+  destruct (p8_h9_d2_valid_form_has_unique_numeric_preimage _ Valid)
+    as [canonical [Canonical _]].
+  exists canonical. split; [exact Canonical|].
+  split; [now exists result|].
+  now apply (p8_h9_numeric_normalization_utf8 source canonical bytes result
+    Encoded Canonical).
+Qed.
+
+Theorem p8_h9_numeric_normal_form_unique : forall source bytes result,
+  p8_h9_encode_numeric_form source = Some bytes ->
+  p8_h9_normalize_form bytes = Some result ->
+  exists! canonical, p8_h9_numeric_normal_form source canonical.
+Proof.
+  intros source bytes result Encoded Normal.
+  destruct (p8_h9_numeric_preimage_of_normalized _ _ _ Encoded Normal)
+    as [canonical [Canonical NormalForm]].
+  exists canonical. split; [exact NormalForm|].
+  intros other [[other_bytes Other] OrderedAndRearranged].
+  apply (p8_h9_numeric_normalization_utf8 source other bytes other_bytes
+    Encoded Other) in OrderedAndRearranged.
+  rewrite Normal in OrderedAndRearranged. inversion OrderedAndRearranged; subst.
+  apply p8_h9_d2_numeric_text_roundtrip in Canonical, Other.
+  now rewrite Canonical in Other; inversion Other.
+Qed.
+
+Theorem p8_h9_numeric_canonical_compare_utf8 : forall left right a b order,
+  p8_h9_encode_numeric_form left = Some a ->
+  p8_h9_encode_numeric_form right = Some b ->
+  (p8_h9_compare_normalized a b = Some order <->
+    exists x y, p8_h9_numeric_normal_form left x /\
+      p8_h9_numeric_normal_form right y /\
+      p8_h9_compare_numeric_form x y = order).
+Proof.
+  intros left right a b order Left Right. unfold p8_h9_compare_normalized.
+  split.
+  - destruct (p8_h9_normalize_form a) as [a'|] eqn:NA; try discriminate.
+    destruct (p8_h9_normalize_form b) as [b'|] eqn:NB; try discriminate.
+    intro Compared. injection Compared as Order.
+    destruct (p8_h9_numeric_preimage_of_normalized _ _ _ Left NA)
+      as [x [X NormalX]].
+    destruct (p8_h9_numeric_preimage_of_normalized _ _ _ Right NB)
+      as [y [Y NormalY]].
+    exists x, y. split; [exact NormalX|]. split; [exact NormalY|].
+    now rewrite <- (p8_h9_numeric_form_compare_utf8 x y a' b' X Y).
+  - intros [x [y [[[a' X] NormalX] [[[b' Y] NormalY] Order]]]].
+    apply (p8_h9_numeric_normalization_utf8 left x a a' Left X) in NormalX.
+    apply (p8_h9_numeric_normalization_utf8 right y b b' Right Y) in NormalY.
+    now rewrite NormalX, NormalY, (p8_h9_numeric_form_compare_utf8 x y a' b' X Y),
+      Order.
+Qed.
+
+Corollary p8_h9_numeric_canonical_compare_refusal : forall left right a b,
+  p8_h9_encode_numeric_form left = Some a ->
+  p8_h9_encode_numeric_form right = Some b ->
+  (p8_h9_compare_normalized a b = None <->
+    ~ (exists x y, p8_h9_numeric_normal_form left x /\
+        p8_h9_numeric_normal_form right y)).
+Proof.
+  intros left right a b Left Right.
+  destruct (p8_h9_compare_normalized a b) as [order|] eqn:Compared.
+  - split; [discriminate|]. intro NoPair. exfalso. apply NoPair.
+    apply (p8_h9_numeric_canonical_compare_utf8 left right a b order Left Right)
+      in Compared as [x [y [NormalX [NormalY _]]]].
+    now exists x, y.
+  - split; [|reflexivity]. intros _ [x [y [NormalX NormalY]]].
+    assert (Success : p8_h9_compare_normalized a b =
+        Some (p8_h9_compare_numeric_form x y)).
+    { apply (p8_h9_numeric_canonical_compare_utf8 left right a b _ Left Right).
+      now exists x, y. }
+    congruence.
+Qed.
+
+Example p8_h9_numeric_canonical_compare_nested_permutation :
+  let prefix := P8D2Ordered (P8D2Cons (P8D2Atom [128]) P8D2Nil) in
+  let members := fun x y => P8D2Unordered (P8D2Cons x (P8D2Cons y P8D2Nil)) in
+  let record := fun value => P8D2Record (P8D2FieldCons [233] prefix
+    (P8D2FieldCons [233; 0] value P8D2FieldNil)) in
+  let short := P8D2Atom [128] in
+  let long := P8D2Atom [128; 0] in
+  let left := record (members long short) in
+  let right := record (members short long) in
+  p8_h9_compare_numeric_form left right = Gt /\
+  match p8_h9_encode_numeric_form left, p8_h9_encode_numeric_form right with
+  | Some a, Some b => p8_h9_compare_normalized a b = Some Eq
+  | _, _ => False
+  end.
+Proof. vm_compute. split; reflexivity. Qed.
+
+End P8H9NumericCanonicalComparison.
+
+Print Assumptions p8_h9_numeric_preimage_of_normalized.
+Print Assumptions p8_h9_numeric_normal_form_unique.
+Print Assumptions p8_h9_numeric_canonical_compare_utf8.
+Print Assumptions p8_h9_numeric_canonical_compare_refusal.
+Print Assumptions p8_h9_numeric_canonical_compare_nested_permutation.
