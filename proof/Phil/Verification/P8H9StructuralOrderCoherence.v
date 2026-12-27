@@ -4524,3 +4524,480 @@ Print Assumptions p8_h9_normalize_filled_members_cancel.
 Print Assumptions p8_h9_normalize_filled_fields_cancel.
 Print Assumptions p8_h9_normalize_filled_result_iff.
 Print Assumptions p8_h9_normalize_filled_nested_sort_retains_subtree_identity.
+
+Section P8H9NumericStructuralOrder.
+
+(* Use the D2 constructor shape with lists of Unicode code points at its
+   text leaves. The source comparison inspects numbers directly. *)
+Fixpoint p8_h9_compare_numeric_text (xs ys : list nat) {struct xs} : comparison :=
+  match xs, ys with
+  | [], [] => Eq
+  | [], _ :: _ => Lt
+  | _ :: _, [] => Gt
+  | x :: tail, y :: rest =>
+      match Nat.compare x y with
+      | Eq => p8_h9_compare_numeric_text tail rest
+      | order => order
+      end
+  end.
+
+Fixpoint p8_h9_compare_numeric_form (x y : P8D2Form) {struct x} : comparison :=
+  match x, y with
+  | P8D2Atom a, P8D2Atom b => p8_h9_compare_numeric_text a b
+  | P8D2Ordered xs, P8D2Ordered ys => p8_h9_compare_numeric_members xs ys
+  | P8D2Unordered xs, P8D2Unordered ys => p8_h9_compare_numeric_members xs ys
+  | P8D2Record xs, P8D2Record ys => p8_h9_compare_numeric_fields xs ys
+  | _, _ => Nat.compare (p8_d2_rank x) (p8_d2_rank y)
+  end
+with p8_h9_compare_numeric_members (xs ys : P8D2Forms) {struct xs} : comparison :=
+  match xs, ys with
+  | P8D2Nil, P8D2Nil => Eq
+  | P8D2Nil, _ => Lt
+  | _, P8D2Nil => Gt
+  | P8D2Cons x tail, P8D2Cons y rest =>
+      match p8_h9_compare_numeric_form x y with
+      | Eq => p8_h9_compare_numeric_members tail rest
+      | order => order
+      end
+  end
+with p8_h9_compare_numeric_fields (xs ys : P8D2Fields) {struct xs} : comparison :=
+  match xs, ys with
+  | P8D2FieldNil, P8D2FieldNil => Eq
+  | P8D2FieldNil, _ => Lt
+  | _, P8D2FieldNil => Gt
+  | P8D2FieldCons x value tail, P8D2FieldCons y value' rest =>
+      match p8_h9_compare_numeric_text x y with
+      | Eq =>
+          match p8_h9_compare_numeric_form value value' with
+          | Eq => p8_h9_compare_numeric_fields tail rest
+          | order => order
+          end
+      | order => order
+      end
+  end.
+
+Local Lemma p8_h9_numeric_text_compare_octet_values : forall xs ys,
+  p8_h8_compare_scalar_values (map p8_h8_encode_scalar xs)
+    (map p8_h8_encode_scalar ys) = p8_h9_compare_numeric_text xs ys.
+Proof.
+  induction xs as [|x tail IH]; intros [|y rest]; cbn [map
+    p8_h8_compare_scalar_values p8_h9_compare_numeric_text]; try reflexivity.
+  now rewrite !p8_h8_numeric_encoder_value, IH.
+Qed.
+
+Local Lemma p8_h9_numeric_text_encoded_valid : forall xs,
+  forallb p8_unicode_scalar xs = true ->
+  p8_d1_valid (map p8_h8_encode_scalar xs) = true.
+Proof.
+  induction xs as [|x tail IH]; intro Valid; [reflexivity|].
+  cbn [forallb] in Valid. apply andb_true_iff in Valid as [Head Tail].
+  change (p8_utf8_scalar_wellformed (p8_h8_encode_scalar x) &&
+    p8_d1_valid (map p8_h8_encode_scalar tail) = true).
+  now rewrite (p8_h8_numeric_encoder_wellformed x Head), (IH Tail).
+Qed.
+
+Theorem p8_h9_numeric_text_compare_utf8 : forall xs ys a b,
+  p8_h9_encode_numeric_text xs = Some a ->
+  p8_h9_encode_numeric_text ys = Some b ->
+  p8_d2_compare_bytes a b = p8_h9_compare_numeric_text xs ys.
+Proof.
+  unfold p8_h9_encode_numeric_text.
+  intros xs ys a b Left Right.
+  destruct (forallb p8_unicode_scalar xs) eqn:VX; try discriminate.
+  destruct (forallb p8_unicode_scalar ys) eqn:VY; try discriminate.
+  inversion Left; inversion Right; subst.
+  rewrite p8_h8_d1_stream_lex_numeric_compare.
+  - apply p8_h9_numeric_text_compare_octet_values.
+  - now apply p8_h9_numeric_text_encoded_valid.
+  - now apply p8_h9_numeric_text_encoded_valid.
+Qed.
+
+Local Ltac p8_h9_invert_numeric_conversion left right :=
+  repeat match goal with
+  | H : context [option_map _ ?result] |- _ =>
+      let Converted := fresh "Converted" in
+      destruct result eqn:Converted; cbn [option_map] in H; try discriminate
+  | H : context [match ?result with Some _ => _ | None => _ end] |- _ =>
+      let Converted := fresh "Converted" in
+      destruct result eqn:Converted; try discriminate
+  end;
+  inversion left; inversion right; subst; clear left right.
+
+Fixpoint p8_h9_numeric_form_compare_utf8 (x : P8D2Form) {struct x} :
+  forall y a b,
+    p8_h9_encode_numeric_form x = Some a ->
+    p8_h9_encode_numeric_form y = Some b ->
+    p8_d2_compare_form a b = p8_h9_compare_numeric_form x y
+with p8_h9_numeric_members_compare_utf8 (xs : P8D2Forms) {struct xs} :
+  forall ys a b,
+    p8_h9_convert_text_forms p8_h9_encode_numeric_text xs = Some a ->
+    p8_h9_convert_text_forms p8_h9_encode_numeric_text ys = Some b ->
+    p8_d2_compare_forms a b = p8_h9_compare_numeric_members xs ys
+with p8_h9_numeric_fields_compare_utf8 (xs : P8D2Fields) {struct xs} :
+  forall ys a b,
+    p8_h9_convert_text_fields p8_h9_encode_numeric_text xs = Some a ->
+    p8_h9_convert_text_fields p8_h9_encode_numeric_text ys = Some b ->
+    p8_d2_compare_fields a b = p8_h9_compare_numeric_fields xs ys.
+Proof.
+  - intros y a b Left Right. unfold p8_h9_encode_numeric_form in Left, Right.
+    destruct x, y; cbn [p8_h9_convert_text_form] in Left, Right;
+      p8_h9_invert_numeric_conversion Left Right; cbn; try reflexivity.
+    + now eapply p8_h9_numeric_text_compare_utf8.
+    + now eapply p8_h9_numeric_members_compare_utf8.
+    + now eapply p8_h9_numeric_members_compare_utf8.
+    + now eapply p8_h9_numeric_fields_compare_utf8.
+  - intros ys a b Left Right. destruct xs as [|x tail], ys as [|y rest];
+      cbn [p8_h9_convert_text_forms] in Left, Right;
+      p8_h9_invert_numeric_conversion Left Right; cbn; try reflexivity.
+    erewrite p8_h9_numeric_form_compare_utf8 by eassumption.
+    erewrite p8_h9_numeric_members_compare_utf8 by eassumption.
+    reflexivity.
+  - intros ys a b Left Right.
+    destruct xs as [|key x tail], ys as [|key' y rest];
+      cbn [p8_h9_convert_text_fields] in Left, Right;
+      p8_h9_invert_numeric_conversion Left Right; cbn; try reflexivity.
+    erewrite p8_h9_numeric_text_compare_utf8 by eassumption.
+    erewrite p8_h9_numeric_form_compare_utf8 by eassumption.
+    erewrite p8_h9_numeric_fields_compare_utf8 by eassumption.
+    reflexivity.
+Qed.
+
+Example p8_h9_numeric_compare_nested_proper_prefix :
+  let prefix := P8D2Ordered (P8D2Cons (P8D2Atom [128]) P8D2Nil) in
+  let nested := fun text =>
+    P8D2Record (P8D2FieldCons [233] prefix
+      (P8D2FieldCons [233; 0]
+        (P8D2Unordered (P8D2Cons prefix (P8D2Cons (P8D2Atom text) P8D2Nil)))
+        P8D2FieldNil)) in
+  p8_h9_compare_numeric_form (nested [233]) (nested [233; 0]) = Lt /\
+  match p8_h9_encode_numeric_form (nested [233]),
+        p8_h9_encode_numeric_form (nested [233; 0]) with
+  | Some lhs, Some rhs => p8_d2_compare_form lhs rhs = Lt
+  | _, _ => False
+  end.
+Proof. vm_compute. split; reflexivity. Qed.
+
+Example p8_h9_numeric_compare_first_key_beats_value :
+  let record := fun key value =>
+    P8D2Record (P8D2FieldCons key (P8D2Atom value) P8D2FieldNil) in
+  p8_h9_compare_numeric_form (record [128] [233]) (record [233] [128]) = Lt /\
+  match p8_h9_encode_numeric_form (record [128] [233]),
+        p8_h9_encode_numeric_form (record [233] [128]) with
+  | Some lhs, Some rhs => p8_d2_compare_form lhs rhs = Lt
+  | _, _ => False
+  end.
+Proof. vm_compute. split; reflexivity. Qed.
+
+End P8H9NumericStructuralOrder.
+
+Print Assumptions p8_h9_numeric_text_compare_octet_values.
+Print Assumptions p8_h9_numeric_text_encoded_valid.
+Print Assumptions p8_h9_numeric_text_compare_utf8.
+Print Assumptions p8_h9_numeric_form_compare_utf8.
+Print Assumptions p8_h9_numeric_members_compare_utf8.
+Print Assumptions p8_h9_numeric_fields_compare_utf8.
+Print Assumptions p8_h9_numeric_compare_nested_proper_prefix.
+Print Assumptions p8_h9_numeric_compare_first_key_beats_value.
+
+Section P8H9NumericStrictOrder.
+
+(* D2's pairwise predicates use structural comparison with lexicographic
+   natural-number order at text leaves. They express strict order both on
+   scalar lists and on UTF-8 byte lists. *)
+Local Lemma p8_h9_numeric_text_compare_as_nat_lists : forall xs ys,
+  p8_h9_compare_numeric_text xs ys = p8_d2_compare_bytes xs ys.
+Proof. reflexivity. Qed.
+
+Local Fixpoint p8_h9_numeric_form_compare_as_nat_lists (x : P8D2Form) {struct x} :
+  forall y, p8_h9_compare_numeric_form x y = p8_d2_compare_form x y
+with p8_h9_numeric_members_compare_as_nat_lists (xs : P8D2Forms) {struct xs} :
+  forall ys, p8_h9_compare_numeric_members xs ys = p8_d2_compare_forms xs ys
+with p8_h9_numeric_fields_compare_as_nat_lists (xs : P8D2Fields) {struct xs} :
+  forall ys, p8_h9_compare_numeric_fields xs ys = p8_d2_compare_fields xs ys.
+Proof.
+  - intros y. destruct x, y; cbn; try reflexivity.
+    + apply p8_h9_numeric_members_compare_as_nat_lists.
+    + apply p8_h9_numeric_members_compare_as_nat_lists.
+    + apply p8_h9_numeric_fields_compare_as_nat_lists.
+  - intros ys. destruct xs as [|x tail], ys as [|y rest]; cbn; try reflexivity.
+    now rewrite (p8_h9_numeric_form_compare_as_nat_lists x y),
+      (p8_h9_numeric_members_compare_as_nat_lists tail rest).
+  - intros ys. destruct xs as [|k x tail], ys as [|k' y rest]; cbn; try reflexivity.
+    now rewrite (p8_h9_numeric_text_compare_as_nat_lists k k'),
+      (p8_h9_numeric_form_compare_as_nat_lists x y),
+      (p8_h9_numeric_fields_compare_as_nat_lists tail rest).
+Qed.
+
+Local Lemma p8_h9_numeric_all_later_members_utf8 : forall xs ys x y,
+  p8_h9_convert_text_forms p8_h9_encode_numeric_text xs = Some ys ->
+  p8_h9_encode_numeric_form x = Some y ->
+  p8_d2_all_later_less y ys = p8_d2_all_later_less x xs.
+Proof.
+  induction xs as [|head tail IH]; intros ys x y Encoded Ex;
+    cbn [p8_h9_convert_text_forms] in Encoded.
+  - inversion Encoded. reflexivity.
+  - destruct (p8_h9_convert_text_form p8_h9_encode_numeric_text head)
+      as [head'|] eqn:Head; try discriminate.
+    destruct (p8_h9_convert_text_forms p8_h9_encode_numeric_text tail)
+      as [tail'|] eqn:Tail; inversion Encoded; subst ys.
+    cbn [p8_d2_all_later_less]. unfold p8_d2_less.
+    rewrite (p8_h9_numeric_form_compare_utf8 x head y head' Ex Head).
+    rewrite p8_h9_numeric_form_compare_as_nat_lists.
+    now rewrite (IH tail' x y eq_refl Ex).
+Qed.
+
+Theorem p8_h9_numeric_strict_members_utf8 : forall xs ys,
+  p8_h9_convert_text_forms p8_h9_encode_numeric_text xs = Some ys ->
+  p8_d2_strict_members ys = p8_d2_strict_members xs.
+Proof.
+  induction xs as [|head tail IH]; intros ys Encoded;
+    cbn [p8_h9_convert_text_forms] in Encoded.
+  - inversion Encoded. reflexivity.
+  - destruct (p8_h9_convert_text_form p8_h9_encode_numeric_text head)
+      as [head'|] eqn:Head; try discriminate.
+    destruct (p8_h9_convert_text_forms p8_h9_encode_numeric_text tail)
+      as [tail'|] eqn:Tail; inversion Encoded; subst ys.
+    cbn [p8_d2_strict_members].
+    now rewrite (p8_h9_numeric_all_later_members_utf8 tail tail' head head' Tail Head),
+      (IH tail' eq_refl).
+Qed.
+
+Local Lemma p8_h9_numeric_all_later_keys_utf8 : forall xs ys key key',
+  p8_h9_convert_text_fields p8_h9_encode_numeric_text xs = Some ys ->
+  p8_h9_encode_numeric_text key = Some key' ->
+  p8_d2_all_later_keys key' ys = p8_d2_all_later_keys key xs.
+Proof.
+  induction xs as [|k value tail IH]; intros ys key key' Encoded Ek;
+    cbn [p8_h9_convert_text_fields] in Encoded.
+  - inversion Encoded. reflexivity.
+  - destruct (p8_h9_encode_numeric_text k) as [k'|] eqn:Key; try discriminate.
+    destruct (p8_h9_convert_text_form p8_h9_encode_numeric_text value)
+      as [value'|] eqn:Value; try discriminate.
+    destruct (p8_h9_convert_text_fields p8_h9_encode_numeric_text tail)
+      as [tail'|] eqn:Tail; inversion Encoded; subst ys.
+    cbn [p8_d2_all_later_keys]. unfold p8_d2_key_less.
+    rewrite (p8_h9_numeric_text_compare_utf8 key k key' k' Ek Key).
+    rewrite p8_h9_numeric_text_compare_as_nat_lists.
+    now rewrite (IH tail' key key' eq_refl Ek).
+Qed.
+
+Theorem p8_h9_numeric_strict_keys_utf8 : forall xs ys,
+  p8_h9_convert_text_fields p8_h9_encode_numeric_text xs = Some ys ->
+  p8_d2_strict_keys ys = p8_d2_strict_keys xs.
+Proof.
+  induction xs as [|k value tail IH]; intros ys Encoded;
+    cbn [p8_h9_convert_text_fields] in Encoded.
+  - inversion Encoded. reflexivity.
+  - destruct (p8_h9_encode_numeric_text k) as [k'|] eqn:Key; try discriminate.
+    destruct (p8_h9_convert_text_form p8_h9_encode_numeric_text value)
+      as [value'|] eqn:Value; try discriminate.
+    destruct (p8_h9_convert_text_fields p8_h9_encode_numeric_text tail)
+      as [tail'|] eqn:Tail; inversion Encoded; subst ys.
+    cbn [p8_d2_strict_keys].
+    now rewrite (p8_h9_numeric_all_later_keys_utf8 tail tail' k k' Tail Key),
+      (IH tail' eq_refl).
+Qed.
+
+End P8H9NumericStrictOrder.
+
+Print Assumptions p8_h9_numeric_text_compare_as_nat_lists.
+Print Assumptions p8_h9_numeric_form_compare_as_nat_lists.
+Print Assumptions p8_h9_numeric_members_compare_as_nat_lists.
+Print Assumptions p8_h9_numeric_fields_compare_as_nat_lists.
+Print Assumptions p8_h9_numeric_all_later_members_utf8.
+Print Assumptions p8_h9_numeric_strict_members_utf8.
+Print Assumptions p8_h9_numeric_all_later_keys_utf8.
+Print Assumptions p8_h9_numeric_strict_keys_utf8.
+
+Section P8H9NumericNormalization.
+
+Local Definition p8_h9_conversion_value (result : option (list nat)) : list nat :=
+  match result with Some text => text | None => [] end.
+
+(* Checked conversion agrees with the corresponding total leaf map on
+   successful inputs. The default is unreachable in that case. *)
+Local Fixpoint p8_h9_successful_conversion_maps_form
+  (convert : list nat -> option (list nat)) (x : P8D2Form) {struct x} :
+  forall y, p8_h9_convert_text_form convert x = Some y ->
+    p8_h9_map_text (fun text => p8_h9_conversion_value (convert text)) x = y
+with p8_h9_successful_conversion_maps_members
+  (convert : list nat -> option (list nat)) (xs : P8D2Forms) {struct xs} :
+  forall ys, p8_h9_convert_text_forms convert xs = Some ys ->
+    p8_h9_map_member_text (fun text => p8_h9_conversion_value (convert text)) xs = ys
+with p8_h9_successful_conversion_maps_fields
+  (convert : list nat -> option (list nat)) (xs : P8D2Fields) {struct xs} :
+  forall ys, p8_h9_convert_text_fields convert xs = Some ys ->
+    p8_h9_map_field_text (fun text => p8_h9_conversion_value (convert text)) xs = ys.
+Proof.
+  - intros y Encoded. destruct x as [text|xs|xs|xs];
+      cbn [p8_h9_convert_text_form] in Encoded; cbn [p8_h9_map_text].
+    + destruct (convert text) eqn:Text; inversion Encoded; subst.
+      reflexivity.
+    + destruct (p8_h9_convert_text_forms convert xs) eqn:Members;
+        inversion Encoded; subst.
+      now rewrite (p8_h9_successful_conversion_maps_members _ _ _ Members).
+    + destruct (p8_h9_convert_text_forms convert xs) eqn:Members;
+        inversion Encoded; subst.
+      now rewrite (p8_h9_successful_conversion_maps_members _ _ _ Members).
+    + destruct (p8_h9_convert_text_fields convert xs) eqn:Fields;
+        inversion Encoded; subst.
+      now rewrite (p8_h9_successful_conversion_maps_fields _ _ _ Fields).
+  - intros ys Encoded. destruct xs as [|x tail];
+      cbn [p8_h9_convert_text_forms] in Encoded; cbn [p8_h9_map_member_text].
+    + now inversion Encoded.
+    + destruct (p8_h9_convert_text_form convert x) eqn:Head; try discriminate.
+      destruct (p8_h9_convert_text_forms convert tail) eqn:Tail;
+        inversion Encoded; subst.
+      now rewrite (p8_h9_successful_conversion_maps_form _ _ _ Head),
+        (p8_h9_successful_conversion_maps_members _ _ _ Tail).
+  - intros ys Encoded. destruct xs as [|k value tail];
+      cbn [p8_h9_convert_text_fields] in Encoded; cbn [p8_h9_map_field_text].
+    + now inversion Encoded.
+    + destruct (convert k) eqn:Key; try discriminate.
+      destruct (p8_h9_convert_text_form convert value) eqn:Value; try discriminate.
+      destruct (p8_h9_convert_text_fields convert tail) eqn:Tail;
+        inversion Encoded; subst.
+      now rewrite (p8_h9_successful_conversion_maps_form _ _ _ Value),
+        (p8_h9_successful_conversion_maps_fields _ _ _ Tail).
+Qed.
+
+Theorem p8_h9_numeric_rearrangement_utf8 : forall x y a b,
+  p8_h9_encode_numeric_form x = Some a ->
+  p8_h9_encode_numeric_form y = Some b ->
+  (p8_h9_rearranged x y <-> p8_h9_rearranged a b).
+Proof.
+  intros x y a b Left Right. split; intro Related.
+  - pose proof (p8_h9_rearranged_text_map
+      (fun text => p8_h9_conversion_value (p8_h9_encode_numeric_text text)) x y Related) as Mapped.
+    now rewrite (p8_h9_successful_conversion_maps_form _ _ _ Left),
+      (p8_h9_successful_conversion_maps_form _ _ _ Right) in Mapped.
+  - apply p8_h9_d2_numeric_text_roundtrip in Left, Right.
+    pose proof (p8_h9_rearranged_text_map
+      (fun text => p8_h9_conversion_value (p8_h9_decode_numeric_text text)) a b Related) as Mapped.
+    now rewrite (p8_h9_successful_conversion_maps_form _ _ _ Left),
+      (p8_h9_successful_conversion_maps_form _ _ _ Right) in Mapped.
+Qed.
+
+(* Scalar legality is enforced separately by the codec. These predicates
+   express only the recursive pairwise order required of a result. *)
+Fixpoint p8_h9_numeric_ordered_form (x : P8D2Form) : bool :=
+  match x with
+  | P8D2Atom _ => true
+  | P8D2Ordered xs => p8_h9_numeric_ordered_members xs
+  | P8D2Unordered xs => p8_d2_strict_members xs && p8_h9_numeric_ordered_members xs
+  | P8D2Record xs => p8_d2_strict_keys xs && p8_h9_numeric_ordered_fields xs
+  end
+with p8_h9_numeric_ordered_members (xs : P8D2Forms) : bool :=
+  match xs with
+  | P8D2Nil => true
+  | P8D2Cons x tail => p8_h9_numeric_ordered_form x &&
+      p8_h9_numeric_ordered_members tail
+  end
+with p8_h9_numeric_ordered_fields (xs : P8D2Fields) : bool :=
+  match xs with
+  | P8D2FieldNil => true
+  | P8D2FieldCons _ value tail => p8_h9_numeric_ordered_form value &&
+      p8_h9_numeric_ordered_fields tail
+  end.
+
+Local Lemma p8_h9_numeric_utf8_text_valid : forall text bytes,
+  p8_h9_encode_numeric_text text = Some bytes -> p8_d2_text_valid bytes = true.
+Proof.
+  intros text bytes Encoded.
+  unfold p8_h9_encode_numeric_text in Encoded.
+  destruct (forallb p8_unicode_scalar text) eqn:Valid; inversion Encoded; subst.
+  unfold p8_d2_text_valid.
+  now rewrite p8_d1_stream_roundtrip by now apply p8_h9_numeric_text_encoded_valid.
+Qed.
+
+Fixpoint p8_h9_numeric_ordered_form_utf8 (x : P8D2Form) {struct x} :
+  forall a, p8_h9_encode_numeric_form x = Some a ->
+    p8_d2_valid_form a = p8_h9_numeric_ordered_form x
+with p8_h9_numeric_ordered_members_utf8 (xs : P8D2Forms) {struct xs} :
+  forall ys, p8_h9_convert_text_forms p8_h9_encode_numeric_text xs = Some ys ->
+    p8_d2_valid_forms ys = p8_h9_numeric_ordered_members xs
+with p8_h9_numeric_ordered_fields_utf8 (xs : P8D2Fields) {struct xs} :
+  forall ys, p8_h9_convert_text_fields p8_h9_encode_numeric_text xs = Some ys ->
+    p8_d2_valid_fields ys = p8_h9_numeric_ordered_fields xs.
+Proof.
+  - intros a Encoded. unfold p8_h9_encode_numeric_form in Encoded.
+    destruct x as [text|xs|xs|xs]; cbn [p8_h9_convert_text_form] in Encoded.
+    + destruct (p8_h9_encode_numeric_text text) eqn:Text; inversion Encoded; subst.
+      exact (p8_h9_numeric_utf8_text_valid _ _ Text).
+    + destruct (p8_h9_convert_text_forms p8_h9_encode_numeric_text xs)
+        eqn:Members; inversion Encoded; subst.
+      exact (p8_h9_numeric_ordered_members_utf8 _ _ Members).
+    + destruct (p8_h9_convert_text_forms p8_h9_encode_numeric_text xs)
+        eqn:Members; inversion Encoded; subst. cbn.
+      now rewrite (p8_h9_numeric_strict_members_utf8 _ _ Members),
+        (p8_h9_numeric_ordered_members_utf8 _ _ Members).
+    + destruct (p8_h9_convert_text_fields p8_h9_encode_numeric_text xs)
+        eqn:Fields; inversion Encoded; subst. cbn.
+      now rewrite (p8_h9_numeric_strict_keys_utf8 _ _ Fields),
+        (p8_h9_numeric_ordered_fields_utf8 _ _ Fields).
+  - intros ys Encoded. destruct xs as [|x tail];
+      cbn [p8_h9_convert_text_forms] in Encoded.
+    + now inversion Encoded.
+    + destruct (p8_h9_convert_text_form p8_h9_encode_numeric_text x)
+        eqn:Head; try discriminate.
+      destruct (p8_h9_convert_text_forms p8_h9_encode_numeric_text tail)
+        eqn:Tail; inversion Encoded; subst. cbn.
+      now rewrite (p8_h9_numeric_ordered_form_utf8 _ _ Head),
+        (p8_h9_numeric_ordered_members_utf8 _ _ Tail).
+  - intros ys Encoded. destruct xs as [|k value tail];
+      cbn [p8_h9_convert_text_fields] in Encoded.
+    + now inversion Encoded.
+    + destruct (p8_h9_encode_numeric_text k) eqn:Key; try discriminate.
+      destruct (p8_h9_convert_text_form p8_h9_encode_numeric_text value)
+        eqn:Value; try discriminate.
+      destruct (p8_h9_convert_text_fields p8_h9_encode_numeric_text tail)
+        eqn:Tail; inversion Encoded; subst. cbn.
+      now rewrite (p8_h9_numeric_utf8_text_valid _ _ Key),
+        (p8_h9_numeric_ordered_form_utf8 _ _ Value),
+        (p8_h9_numeric_ordered_fields_utf8 _ _ Tail).
+Qed.
+
+(* Normalization is specified on numeric forms by allowed rearrangement
+   and recursive order. This relation does not call the byte normalizer. *)
+Theorem p8_h9_numeric_normalization_utf8 : forall x y a b,
+  p8_h9_encode_numeric_form x = Some a ->
+  p8_h9_encode_numeric_form y = Some b ->
+  (p8_h9_normalize_form a = Some b <->
+    p8_h9_numeric_ordered_form y = true /\ p8_h9_rearranged x y).
+Proof.
+  intros x y a b Left Right.
+  rewrite p8_h9_normalize_valid_representative,
+    (p8_h9_numeric_ordered_form_utf8 y b Right),
+    (p8_h9_numeric_rearrangement_utf8 x y a b Left Right).
+  reflexivity.
+Qed.
+
+Theorem p8_h9_numeric_normalization_domain_utf8 : forall x a,
+  p8_h9_encode_numeric_form x = Some a ->
+  ((exists b, p8_h9_normalize_form a = Some b) <->
+    exists y b, p8_h9_encode_numeric_form y = Some b /\
+      p8_h9_numeric_ordered_form y = true /\ p8_h9_rearranged x y).
+Proof.
+  intros x a Encoded. split.
+  - intros [b Normal]. pose proof Normal as Valid.
+    apply p8_h9_normalize_form_sound in Valid.
+    destruct (p8_h9_d2_valid_form_has_unique_numeric_preimage _ Valid)
+      as [y [Ey _]].
+    exists y, b. split; [exact Ey|].
+    now apply (p8_h9_numeric_normalization_utf8 x y a b Encoded Ey).
+  - intros [y [b [Ey Normal]]]. exists b.
+    now apply (p8_h9_numeric_normalization_utf8 x y a b Encoded Ey).
+Qed.
+
+End P8H9NumericNormalization.
+
+Print Assumptions p8_h9_successful_conversion_maps_form.
+Print Assumptions p8_h9_successful_conversion_maps_members.
+Print Assumptions p8_h9_successful_conversion_maps_fields.
+Print Assumptions p8_h9_numeric_rearrangement_utf8.
+Print Assumptions p8_h9_numeric_utf8_text_valid.
+Print Assumptions p8_h9_numeric_ordered_form_utf8.
+Print Assumptions p8_h9_numeric_ordered_members_utf8.
+Print Assumptions p8_h9_numeric_ordered_fields_utf8.
+Print Assumptions p8_h9_numeric_normalization_utf8.
+Print Assumptions p8_h9_numeric_normalization_domain_utf8.
