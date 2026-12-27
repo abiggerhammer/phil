@@ -106,6 +106,7 @@ main = do
     , test "closed U32 square expansion preserves each checked product and partial sum" closedSquareExpansionBoundary
     , test "closed U32 bilinear difference expansion cannot erase either checked factor" closedBilinearDifferenceExpansion
     , test "closed U32 crosses checked operators through a bound intermediate" closedBoundIntermediateMatrix
+    , test "closed U32 retains shared intermediate fan-out and checks both branches before reconvergence" closedSharedIntermediateFanout
     , test "closed U32 multiplication admits the exact last quotient and refuses the next before repair" closedProductQuotientBoundary
     , test "closed U32 rejects equal-result arithmetic operator substitution in all evidence layers" closedEqualResultOperatorReplay
     , test "closed U32 admits exact additive complements and refuses one-step repaired range failures" closedAdditiveThresholds
@@ -4128,3 +4129,97 @@ closedBoundIntermediateMatrix = all check supportedCompilerTargets
         && (a /= b || case expectation a b of
             Left _ -> True
             Right _ -> refusesCrossReplay)
+
+-- A computed difference feeds two separate branches, which are consumed
+-- together in the return subtraction. Unlike a single intermediate chain,
+-- this requires both uses of the same register to remain live. Changing
+-- one branch's base or the final operand order must not be hidden by
+-- equal-valued roots, nor may a later subtraction repair a bad branch.
+closedSharedIntermediateFanout :: Bool
+closedSharedIntermediateFanout = all check supportedCompilerTargets
+  where
+    file = "closed-shared-intermediate-fanout.phil"
+    high = 4294967295 :: Integer
+    decimal = Text.pack . show
+    fixture b dBase eBase reversed = arithSource
+      ("let a=65535*65537; let b=" <> Text.justifyRight 10 '0' (decimal b)
+        <> "; let c=a-b; let d=" <> dBase <> "-c; let e=" <> eBase
+        <> "+c; return " <> (if reversed then "e-d;" else "d-e;"))
+    cases = [(b,d,e,rev) | b <- [high,high-1,0], d <- ["a","b"],
+                           e <- ["a","b"], rev <- [False,True]]
+    range value = value >= 0 && value <= high
+    base b name = if name == "a" then high else b
+    failureAt site whole operator op lhs rhs result = RunnableClosedUIntError
+      (ClosedUIntOperation site whole operator op lhs rhs result
+        (ClosedUIntResultOutOfRange 32 result))
+    expected b dBase eBase reversed
+      | not (range d) = Left (failureAt "s3:r" (UIntExtent 27 30 84 87 84 87)
+          (UIntExtent 28 29 85 86 85 86) ClosedUIntSubtract (base b dBase) c d)
+      | not (range e) = Left (failureAt "s4:r" (UIntExtent 34 37 95 98 95 98)
+          (UIntExtent 35 36 96 97 96 97) ClosedUIntAdd (base b eBase) c e)
+      | not (range result) = Left (failureAt "s5:r" (UIntExtent 39 42 107 110 107 110)
+          (UIntExtent 40 41 108 109 108 109) ClosedUIntSubtract lhs rhs result)
+      | otherwise = Right result
+      where
+        c = high-b
+        d = base b dBase-c
+        e = base b eBase+c
+        (lhs,rhs) = if reversed then (e,d) else (d,e)
+        result = lhs-rhs
+    register name = if name == "a" then "%n1b2" else "%n1b3"
+    instructions b dBase eBase reversed =
+      [ "define i32 @main() {", "entry:"
+      , "  %n1b0 = add i32 0, 65535"
+      , "  %n1b1 = add i32 0, 65537"
+      , "  %n1b2 = mul i32 %n1b0, %n1b1"
+      , "  %n1b3 = add i32 0, " <> decimal b
+      , "  %n1b4 = sub i32 %n1b2, %n1b3"
+      , "  %n1b5 = sub i32 " <> register dBase <> ", %n1b4"
+      , "  %n1b6 = add i32 " <> register eBase <> ", %n1b4"
+      , "  %n1b7 = sub i32 " <> (if reversed then "%n1b6, %n1b5" else "%n1b5, %n1b6")
+      , "  ret i32 %n1b7", "}" ]
+    carrier = fixture high "a" "b" False
+    check target = case (compileRunnableForTarget target file carrier,
+                         compileN1BForTarget target file carrier) of
+      (Right carrierRunnable,Right carrierSSA) ->
+        all (exercise target carrierRunnable carrierSSA) cases
+        && all (refusesReplay target carrierRunnable carrierSSA)
+             [fixture high "b" "b" False,fixture high "a" "a" False,fixture high "a" "b" True]
+      _ -> False
+    exercise target carrierRunnable carrierSSA (b,dBase,eBase,reversed) =
+      let source = fixture b dBase eBase reversed
+      in case expected b dBase eBase reversed of
+        Left err ->
+          compileRunnableForTarget target file source == Left err
+          && verifyRunnableSourceProjection file source (runnableSystemsArtifact carrierRunnable) == Left err
+          && compileN1BForTarget target file source == Left err
+          && verifyN1BRaw target file source (n1bRaw carrierSSA) == Left err
+        Right value -> case (compileRunnableForTarget target file source,
+                             compileN1BForTarget target file source) of
+          (Right checked,Right checkedSSA) ->
+            arithResult value checked
+            && verifyRunnableSourceProjection file source (runnableSystemsArtifact checked) == Right ()
+            && drop 2 (Text.lines (n1bLLVMText checkedSSA)) == instructions b dBase eBase reversed
+            && verifyN1BRaw target file source (n1bRaw checkedSSA) == Right checkedSSA
+          _ -> False
+    refusesReplay target carrierRunnable carrierSSA variant =
+      case (compileRunnableForTarget target file variant, compileN1BForTarget target file variant) of
+        (Right changed,Right changedSSA) ->
+          let original = runnableSystemsArtifact carrierRunnable
+              alternate = runnableSystemsArtifact changed
+              projectionRefusal = Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+              ssaRefusal = Left (RunnableClosedUIntError
+                (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+          in arithResult 0 changed && systemsArtifactProgram original == systemsArtifactProgram alternate
+            && verifyRunnableSourceProjection file carrier alternate == projectionRefusal
+            && verifyRunnableSourceProjection file variant original == projectionRefusal
+            && case (n1bRaw carrierSSA,n1bRaw changedSSA) of
+              (N1BRaw tag graph llvm bytes [src,g,m,t],
+               N1BRaw otherTag otherGraph otherLLVM otherBytes [otherSrc,otherG,otherM,otherT]) ->
+                tag == otherTag && src /= otherSrc && graph /= otherGraph && llvm /= otherLLVM
+                  && verifyN1BRaw target file carrier
+                       (N1BRaw tag otherGraph otherLLVM otherBytes [src,otherG,otherM,otherT]) == ssaRefusal
+                  && verifyN1BRaw target file variant
+                       (N1BRaw otherTag graph llvm bytes [otherSrc,g,m,t]) == ssaRefusal
+              _ -> False
+        _ -> False
