@@ -64,6 +64,7 @@ proof/Phil/Surface/ClosedU32RefusalReplacement.v
 proof/Phil/Surface/ClosedU32RepairOrder.v
 proof/Phil/Surface/ClosedU32RepairEvents.v
 proof/Phil/Surface/ClosedU32SkippedEdit.v
+proof/Phil/Surface/ClosedU32RefusalContext.v
 proof/Phil/Surface/ClosedU32DuplicateBinder.v
 proof/Phil/Surface/ClosedU32DuplicateRepair.v
 proof/Phil/Surface/ClosedU32Distributivity.v
