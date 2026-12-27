@@ -116,6 +116,7 @@ main = do
     , test "closed U32 binds target-specific arithmetic modules and text independently of source order" closedTargetArithmeticReplay
     , test "closed U32 rejects reordered, repeated and omitted evidence commitments before accepting ordered operands" closedCommitmentInventory
     , test "closed U32 orders definitions and first refusals across double-digit source and SSA identities" closedDoubleDigitOrder
+    , test "closed U32 adds independently checked high-bit products only after a legal one-step reduction" closedHighBitProductSum
     , test "closed U32 multiplication admits the exact last quotient and refuses the next before repair" closedProductQuotientBoundary
     , test "closed U32 rejects equal-result arithmetic operator substitution in all evidence layers" closedEqualResultOperatorReplay
     , test "closed U32 admits exact additive complements and refuses one-step repaired range failures" closedAdditiveThresholds
@@ -4882,6 +4883,79 @@ closedDoubleDigitOrder = all check supportedCompilerTargets
                   && compileN1BForTarget target file bad == Left err
                   && verifyN1BRaw target file bad (n1bRaw oneSSA) == Left err
           in all (arithResult 0) [one,two] && systemsArtifactProgram artifact == systemsArtifactProgram otherArtifact
+            && verifyRunnableSourceProjection file source artifact == Right ()
+            && verifyRunnableSourceProjection file alternate otherArtifact == Right ()
+            && verifyRunnableSourceProjection file source otherArtifact == projectionRefusal
+            && verifyRunnableSourceProjection file alternate artifact == projectionRefusal
+            && drop 2 (Text.lines (n1bLLVMText oneSSA)) == rows False
+            && drop 2 (Text.lines (n1bLLVMText twoSSA)) == rows True
+            && verifyN1BRaw target file source (n1bRaw oneSSA) == Right oneSSA
+            && verifyN1BRaw target file alternate (n1bRaw twoSSA) == Right twoSSA
+            && all refuses negative
+            && case (n1bRaw oneSSA,n1bRaw twoSSA) of
+              (N1BRaw tag graph llvm bytes [src,g,m,t],
+               N1BRaw otherTag otherGraph otherLLVM otherText [otherSrc,otherG,otherM,otherT]) ->
+                tag == otherTag && src /= otherSrc && graph /= otherGraph
+                  && verifyN1BRaw target file source
+                       (N1BRaw tag otherGraph otherLLVM otherText [src,otherG,otherM,otherT]) == shapeRefusal
+                  && verifyN1BRaw target file alternate
+                       (N1BRaw tag graph llvm bytes [otherSrc,g,m,t]) == shapeRefusal
+              _ -> False
+        _ -> False
+
+-- Two independently checked products may both equal 2^31. Reducing either
+-- product by one before addition reaches U32 max; reducing the sum after
+-- addition instead must not rescue the overflowing intermediate. The two
+-- products and their equal-valued roots remain distinct in both evidence paths.
+closedHighBitProductSum :: Bool
+closedHighBitProductSum = all check supportedCompilerTargets
+  where
+    file = "closed-high-bit-product-sum.phil"
+    fixture a b result = arithSource
+      ("let a=" <> a <> "; let b=" <> b
+        <> "; let c=0000032768; let p=a*c; let q=b*c; return " <> result <> ";")
+    equal = fixture "0000065536" "0000065536"
+    source = equal "p+(q-1)"
+    alternate = equal "q+(p-1)"
+    extent i j start end = UIntExtent i j start end start end
+    failure site whole operator op lhs rhs result = RunnableClosedUIntError
+      (ClosedUIntOperation site whole operator op lhs rhs result (ClosedUIntResultOutOfRange 32 result))
+    negative =
+      [ (equal "(p+q)-1",failure "s5:rLG" (extent 36 39 114 117)
+           (extent 37 38 115 116) ClosedUIntAdd 2147483648 2147483648 4294967296)
+      , (equal "p+(q-0)",failure "s5:r" (extent 35 42 113 120)
+           (extent 36 37 114 115) ClosedUIntAdd 2147483648 2147483648 4294967296)
+      , (fixture "0000065536" "0000000000" "p+(q-1)",
+           failure "s5:rRG" (extent 38 41 116 119) (extent 39 40 117 118)
+             ClosedUIntSubtract 0 1 (-1))
+      , (fixture "0000131072" "0000000000" "p+(q-1)",
+           failure "s3:r" (extent 23 26 90 93) (extent 24 25 91 92)
+             ClosedUIntMultiply 131072 32768 4294967296) ]
+    rows swapped =
+      [ "define i32 @main() {","entry:"
+      , "  %n1b0 = add i32 0, 65536","  %n1b1 = add i32 0, 65536"
+      , "  %n1b2 = add i32 0, 32768"
+      , "  %n1b3 = mul i32 %n1b0, %n1b2","  %n1b4 = mul i32 %n1b1, %n1b2"
+      , "  %n1b5 = add i32 0, 1"
+      , "  %n1b6 = sub i32 " <> (if swapped then "%n1b3" else "%n1b4") <> ", %n1b5"
+      , "  %n1b7 = add i32 " <> (if swapped then "%n1b4" else "%n1b3") <> ", %n1b6"
+      , "  ret i32 %n1b7","}" ]
+    projectionRefusal = Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+    shapeRefusal = Left (RunnableClosedUIntError
+      (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+    check target =
+      case (compileRunnableForTarget target file source,compileRunnableForTarget target file alternate,
+            compileN1BForTarget target file source,compileN1BForTarget target file alternate) of
+        (Right one,Right two,Right oneSSA,Right twoSSA) ->
+          let artifact = runnableSystemsArtifact one
+              otherArtifact = runnableSystemsArtifact two
+              refuses (bad,err) =
+                compileRunnableForTarget target file bad == Left err
+                  && verifyRunnableSourceProjection file bad artifact == Left err
+                  && compileN1BForTarget target file bad == Left err
+                  && verifyN1BRaw target file bad (n1bRaw oneSSA) == Left err
+          in all (arithResult 4294967295) [one,two]
+            && systemsArtifactProgram artifact == systemsArtifactProgram otherArtifact
             && verifyRunnableSourceProjection file source artifact == Right ()
             && verifyRunnableSourceProjection file alternate otherArtifact == Right ()
             && verifyRunnableSourceProjection file source otherArtifact == projectionRefusal
