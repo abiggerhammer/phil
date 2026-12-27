@@ -3929,3 +3929,114 @@ Print Assumptions p8_h9_collision_free_form_injective_text_map.
 Print Assumptions p8_h9_collision_free_members_injective_text_map.
 Print Assumptions p8_h9_collision_free_fields_injective_text_map.
 Print Assumptions p8_h9_injective_text_map_can_invalidate_distinct_fields.
+
+Section P8H9NormalizeInjectiveTextMap.
+
+Context (transform : list nat -> list nat).
+Hypothesis InjectiveText :
+  forall x y, transform x = transform y -> x = y.
+Hypothesis TextValidity :
+  forall bytes, p8_d2_text_valid (transform bytes) = p8_d2_text_valid bytes.
+
+Local Fixpoint p8_h9_map_form_texts (f : P8D2Form) {struct f} :
+  p8_h9_form_texts (p8_h9_map_text transform f) =
+    map transform (p8_h9_form_texts f)
+with p8_h9_map_member_texts (xs : P8D2Forms) {struct xs} :
+  p8_h9_member_texts (p8_h9_map_member_text transform xs) =
+    map transform (p8_h9_member_texts xs)
+with p8_h9_map_field_texts (xs : P8D2Fields) {struct xs} :
+  p8_h9_field_texts (p8_h9_map_field_text transform xs) =
+    map transform (p8_h9_field_texts xs).
+Proof.
+  - destruct f; cbn; try reflexivity;
+      first [apply p8_h9_map_member_texts | apply p8_h9_map_field_texts].
+  - destruct xs as [|x tail]; cbn; [reflexivity|].
+    now rewrite map_app, (p8_h9_map_form_texts x), (p8_h9_map_member_texts tail).
+  - destruct xs as [|key value tail]; cbn; [reflexivity|].
+    now rewrite map_app, (p8_h9_map_form_texts value), (p8_h9_map_field_texts tail).
+Qed.
+
+Theorem p8_h9_normalizable_injective_text_map : forall f,
+  p8_h9_normalizable_form (p8_h9_map_text transform f) <->
+  p8_h9_normalizable_form f.
+Proof.
+  intro f. rewrite !p8_h9_normalizable_form_factors,
+    (p8_h9_collision_free_form_injective_text_map transform InjectiveText f).
+  unfold p8_h9_all_text_valid. rewrite p8_h9_map_form_texts, Forall_map.
+  assert (Text : Forall (fun bytes => p8_d2_text_valid (transform bytes) = true)
+      (p8_h9_form_texts f) <->
+      Forall (fun bytes => p8_d2_text_valid bytes = true) (p8_h9_form_texts f)).
+  { rewrite !Forall_forall. split; intros Valid bytes Present.
+    - specialize (Valid bytes Present). now rewrite TextValidity in Valid.
+    - rewrite TextValidity. now apply Valid. }
+  now rewrite Text.
+Qed.
+
+Theorem p8_h9_normalize_refusal_injective_text_map : forall f,
+  p8_h9_normalize_form (p8_h9_map_text transform f) = None <->
+  p8_h9_normalize_form f = None.
+Proof.
+  intro f. now rewrite !p8_h9_normalize_refusal_iff,
+    p8_h9_normalizable_injective_text_map.
+Qed.
+
+(* Mapping can change the order of valid keys or siblings. Re-normalizing
+   the mapped representative restores the canonical order of the image. *)
+Theorem p8_h9_normalize_injective_text_map_renormalizes : forall f,
+  p8_h9_normalize_form (p8_h9_map_text transform f) =
+  match p8_h9_normalize_form f with
+  | Some representative =>
+      p8_h9_normalize_form (p8_h9_map_text transform representative)
+  | None => None
+  end.
+Proof.
+  intro f. destruct (p8_h9_normalize_form f) as [representative|] eqn:Result.
+  - apply p8_h9_normalize_rearranged, p8_h9_rearranged_text_map.
+    now apply p8_h9_normalize_form_rearranges.
+  - now apply p8_h9_normalize_refusal_injective_text_map.
+Qed.
+
+(* Equality of canonical forms is invariant even when less-than and
+   greater-than are exchanged by the mapping. *)
+Theorem p8_h9_compare_normalized_eq_injective_text_map : forall x y,
+  p8_h9_compare_normalized (p8_h9_map_text transform x)
+    (p8_h9_map_text transform y) = Some Eq <->
+  p8_h9_compare_normalized x y = Some Eq.
+Proof.
+  intros x y. now rewrite !p8_h9_compare_normalized_eq_iff,
+    p8_h9_normalizable_injective_text_map,
+    (p8_h9_rearranged_injective_text_map transform InjectiveText).
+Qed.
+
+End P8H9NormalizeInjectiveTextMap.
+
+(* Swap two valid UTF-8 streams, one a proper prefix of the other. The
+   mapped record must be normalized again to bring its keys into order. *)
+Example p8_h9_swap_non_ascii_prefix_reorders_nested_normal_form :
+  let prefix := [195; 169] in
+  let extended := [195; 169; 0] in
+  let transform := fun bytes =>
+    if list_eq_dec Nat.eq_dec bytes prefix then extended
+    else if list_eq_dec Nat.eq_dec bytes extended then prefix else bytes in
+  let atom := P8D2Atom prefix in
+  let nested := P8D2Ordered (P8D2Cons (P8D2Atom extended) P8D2Nil) in
+  let original := P8D2Record (P8D2FieldCons prefix atom
+    (P8D2FieldCons extended nested P8D2FieldNil)) in
+  let swapped := p8_h9_map_text transform original in
+  let expected := P8D2Record
+    (P8D2FieldCons prefix (P8D2Ordered (P8D2Cons atom P8D2Nil))
+      (P8D2FieldCons extended (P8D2Atom extended) P8D2FieldNil)) in
+  p8_h9_normalize_form original = Some original /\
+  p8_d2_valid_form swapped = false /\
+  p8_h9_normalize_form swapped = Some expected /\
+  p8_h9_compare_normalized swapped expected = Some Eq.
+Proof. vm_compute. repeat split. Qed.
+
+Print Assumptions p8_h9_map_form_texts.
+Print Assumptions p8_h9_map_member_texts.
+Print Assumptions p8_h9_map_field_texts.
+Print Assumptions p8_h9_normalizable_injective_text_map.
+Print Assumptions p8_h9_normalize_refusal_injective_text_map.
+Print Assumptions p8_h9_normalize_injective_text_map_renormalizes.
+Print Assumptions p8_h9_compare_normalized_eq_injective_text_map.
+Print Assumptions p8_h9_swap_non_ascii_prefix_reorders_nested_normal_form.
