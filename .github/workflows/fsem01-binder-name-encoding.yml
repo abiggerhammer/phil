@@ -47,6 +47,9 @@ jobs:
             proof/Phil/Surface/SurfaceBinderNameEncoding.v; then
             echo "Unexpected admission or global axiom"
             exit 1
+          else
+            grep_status=$?
+            [ "$grep_status" -eq 1 ] || exit "$grep_status"
           fi
           sha256sum \
             proof/Phil/Surface/SurfaceBinderNameEncoding.v \
