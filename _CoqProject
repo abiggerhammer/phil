@@ -71,3 +71,4 @@ proof/Phil/Surface/ClosedU32SubtractionReassociation.v
 proof/Phil/Surface/ClosedU32DifferenceProduct.v
 proof/Phil/Surface/ClosedU32Cancellation.v
 proof/Phil/Surface/ClosedU32OperandTrace.v
+proof/Phil/Surface/ClosedU32ReplacementValue.v
