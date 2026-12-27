@@ -74,6 +74,9 @@ jobs:
           if grep -Eq 'Upload|Steve|examples/upload|examples/steve' src/Phil/Compiler/SourceSystems.hs; then
             echo 'SourceSystems must remain witness-neutral'
             exit 1
+          else
+            grep_status=$?
+            [ "$grep_status" -eq 1 ] || exit "$grep_status"
           fi
 
       - name: Execute ordinary-source witness end-to-end gate
