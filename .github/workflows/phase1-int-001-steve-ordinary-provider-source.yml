@@ -15,6 +15,8 @@ on:
       - 'src/Phil/Surface/Check/Engine.hs'
       - 'src/Phil/Surface/Check.hs'
       - 'src/Phil/Surface/Parser.hs'
+      - 'scripts/ci/check-steve-provider-diff.sh'
+      - 'scripts/ci/test-steve-provider-diff.sh'
       - '.github/workflows/phase1-int-001-steve-ordinary-provider-source.yml'
   push:
     branches: [main]
@@ -25,13 +27,31 @@ on:
       - 'src/Phil/Surface/Check/Engine.hs'
       - 'src/Phil/Surface/Check.hs'
       - 'src/Phil/Surface/Parser.hs'
+      - 'scripts/ci/check-steve-provider-diff.sh'
+      - 'scripts/ci/test-steve-provider-diff.sh'
       - '.github/workflows/phase1-int-001-steve-ordinary-provider-source.yml'
+
+permissions:
+  contents: read
 
 jobs:
   steve-ordinary-provider-source:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Pull request checkouts are synthetic merges. Include both parents.
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Require witness-neutral production diff
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: bash scripts/ci/check-steve-provider-diff.sh "$PR_BASE"
+      - name: Test production diff failure handling
+        shell: bash
+        run: bash scripts/ci/test-steve-provider-diff.sh
       - uses: haskell-actions/setup@v2
         with:
           ghc-version: '9.6.7'
@@ -53,18 +73,3 @@ jobs:
         run: |
           cabal exec -- runghc -isrc -Wall -Werror test/Phase1INT001SourceCorePolicyMain.hs
           cabal exec -- runghc -isrc -Wall -Werror test/Phase1INT001SourceSystemsMain.hs
-      - name: Require witness-neutral production diff
-        if: github.event_name == 'pull_request'
-        shell: bash
-        run: |
-          set -euo pipefail
-          git fetch origin "${{ github.base_ref }}"
-          if git diff --unified=0 "origin/${{ github.base_ref }}...HEAD" -- \
-              src/Phil/Surface/Check/Types.hs \
-              src/Phil/Surface/Check/Engine.hs \
-              src/Phil/Surface/Check.hs \
-              src/Phil/Surface/Parser.hs \
-            | grep -E '^\+[^+].*(Steve|Upload)'; then
-            echo 'generic provider-source repair must not add witness identity dispatch'
-            exit 1
-          fi
