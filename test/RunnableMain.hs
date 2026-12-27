@@ -107,6 +107,7 @@ main = do
     , test "closed U32 bilinear difference expansion cannot erase either checked factor" closedBilinearDifferenceExpansion
     , test "closed U32 crosses checked operators through a bound intermediate" closedBoundIntermediateMatrix
     , test "closed U32 retains shared intermediate fan-out and checks both branches before reconvergence" closedSharedIntermediateFanout
+    , test "closed U32 preserves independent checked declaration order even when only one result is returned" closedIndependentDeclarationOrder
     , test "closed U32 multiplication admits the exact last quotient and refuses the next before repair" closedProductQuotientBoundary
     , test "closed U32 rejects equal-result arithmetic operator substitution in all evidence layers" closedEqualResultOperatorReplay
     , test "closed U32 admits exact additive complements and refuses one-step repaired range failures" closedAdditiveThresholds
@@ -4211,6 +4212,111 @@ closedSharedIntermediateFanout = all check supportedCompilerTargets
               ssaRefusal = Left (RunnableClosedUIntError
                 (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
           in arithResult 0 changed && systemsArtifactProgram original == systemsArtifactProgram alternate
+            && verifyRunnableSourceProjection file carrier alternate == projectionRefusal
+            && verifyRunnableSourceProjection file variant original == projectionRefusal
+            && case (n1bRaw carrierSSA,n1bRaw changedSSA) of
+              (N1BRaw tag graph llvm bytes [src,g,m,t],
+               N1BRaw otherTag otherGraph otherLLVM otherBytes [otherSrc,otherG,otherM,otherT]) ->
+                tag == otherTag && src /= otherSrc && graph /= otherGraph && llvm /= otherLLVM
+                  && verifyN1BRaw target file carrier
+                       (N1BRaw tag otherGraph otherLLVM otherBytes [src,otherG,otherM,otherT]) == ssaRefusal
+                  && verifyN1BRaw target file variant
+                       (N1BRaw otherTag graph llvm bytes [otherSrc,g,m,t]) == ssaRefusal
+              _ -> False
+        _ -> False
+
+-- Two independent arithmetic declarations are evaluated in source order,
+-- even when only one definition is returned. The sum and product can
+-- coincide (2+2 == 2*2) without identifying their distinct computations.
+-- At the boundaries either operation can refuse on its own, or both can
+-- refuse: swapping declarations must select the newly first failure.
+closedIndependentDeclarationOrder :: Bool
+closedIndependentDeclarationOrder = all check supportedCompilerTargets
+  where
+    file = "closed-independent-declarations.phil"
+    high = 4294967295 :: Integer
+    decimal = Text.pack . show
+    padded = Text.justifyRight 10 '0' . decimal
+    fixture x y productFirst returned = arithSource
+      ("let x=" <> padded x <> "; let y=" <> padded y <> "; "
+        <> (if productFirst then "let b=y*x; let a=x+y;" else "let a=x+y; let b=y*x;")
+        <> " return " <> returned <> ";")
+    cases = [(x,y,p,r) | (x,y) <- [(0,0),(2,2),(high,0),(high,1),(high,2),
+                                  (65535,65537),(65536,65536)],
+                         p <- [False,True], r <- ["a","b"]]
+    operations :: Integer -> Integer -> Bool -> [(Text,ClosedUIntOperator,Integer,Integer,Integer)]
+    operations x y productFirst =
+      let addition = ("a",ClosedUIntAdd,x,y,x+y)
+          productOp = ("b",ClosedUIntMultiply,y,x,x*y)
+      in if productFirst then [productOp,addition] else [addition,productOp]
+    failureAt index (_,op,lhs,rhs,value) =
+      let (identity,whole,operator) = if index == (0 :: Int)
+            then ("s2:r",UIntExtent 18 21 72 75 72 75,UIntExtent 19 20 73 74 73 74)
+            else ("s3:r",UIntExtent 25 28 83 86 83 86,UIntExtent 26 27 84 85 84 85)
+      in RunnableClosedUIntError
+           (ClosedUIntOperation identity whole operator op lhs rhs value
+             (ClosedUIntResultOutOfRange 32 value))
+    expected x y productFirst returned =
+      case [(index,op) | (index,op@(_,_,_,_,value)) <-
+                         zip [0..] (operations x y productFirst), value > high] of
+        (index,op):_ -> Left (failureAt index op)
+        [] -> Right (if returned == "a" then x+y else x*y)
+    definition name value = OpScalarLiteral (ValueId ("source.value." <> name))
+                              (ScalarUIntLiteral 32 value)
+    exactProjection x y productFirst returned artifact =
+      case mainFunction artifact of
+        Just function -> case Map.lookup (systemsFunctionEntry function) (systemsFunctionBlocks function) of
+          Just block -> systemsBlockOps block ==
+            [definition "x" x,definition "y" y]
+            ++ [definition name value | (name,_,_,_,value) <- operations x y productFirst]
+            && systemsBlockTerminator block ==
+                 TermReturnScalar (ValueId ("source.value." <> returned))
+          Nothing -> False
+        Nothing -> False
+    instructions x y productFirst returned =
+      let add = "add i32 %n1b0, %n1b1"
+          mul = "mul i32 %n1b1, %n1b0"
+          (first,second,firstName) = if productFirst then (mul,add,"b") else (add,mul,"a")
+      in [ "define i32 @main() {", "entry:"
+         , "  %n1b0 = add i32 0, " <> decimal x
+         , "  %n1b1 = add i32 0, " <> decimal y
+         , "  %n1b2 = " <> first
+         , "  %n1b3 = " <> second
+         , "  ret i32 " <> (if returned == firstName then "%n1b2" else "%n1b3"), "}" ]
+    carrier = fixture 2 2 False "a"
+    check target = case (compileRunnableForTarget target file carrier,
+                         compileN1BForTarget target file carrier) of
+      (Right carrierRunnable,Right carrierSSA) ->
+        all (exercise target carrierRunnable carrierSSA) cases
+        && all (refusesReplay target carrierRunnable carrierSSA)
+             [fixture 2 2 True "a",fixture 2 2 False "b",fixture 2 2 True "b"]
+      _ -> False
+    exercise target carrierRunnable carrierSSA (x,y,productFirst,returned) =
+      let source = fixture x y productFirst returned
+      in case expected x y productFirst returned of
+        Left err ->
+          compileRunnableForTarget target file source == Left err
+          && verifyRunnableSourceProjection file source (runnableSystemsArtifact carrierRunnable) == Left err
+          && compileN1BForTarget target file source == Left err
+          && verifyN1BRaw target file source (n1bRaw carrierSSA) == Left err
+        Right value -> case (compileRunnableForTarget target file source,
+                             compileN1BForTarget target file source) of
+          (Right checked,Right checkedSSA) ->
+            arithResult value checked
+            && exactProjection x y productFirst returned (runnableSystemsArtifact checked)
+            && verifyRunnableSourceProjection file source (runnableSystemsArtifact checked) == Right ()
+            && drop 2 (Text.lines (n1bLLVMText checkedSSA)) == instructions x y productFirst returned
+            && verifyN1BRaw target file source (n1bRaw checkedSSA) == Right checkedSSA
+          _ -> False
+    refusesReplay target carrierRunnable carrierSSA variant =
+      case (compileRunnableForTarget target file variant,compileN1BForTarget target file variant) of
+        (Right changed,Right changedSSA) ->
+          let original = runnableSystemsArtifact carrierRunnable
+              alternate = runnableSystemsArtifact changed
+              projectionRefusal = Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+              ssaRefusal = Left (RunnableClosedUIntError
+                (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+          in arithResult 4 changed
             && verifyRunnableSourceProjection file carrier alternate == projectionRefusal
             && verifyRunnableSourceProjection file variant original == projectionRefusal
             && case (n1bRaw carrierSSA,n1bRaw changedSSA) of
