@@ -4040,3 +4040,177 @@ Print Assumptions p8_h9_normalize_refusal_injective_text_map.
 Print Assumptions p8_h9_normalize_injective_text_map_renormalizes.
 Print Assumptions p8_h9_compare_normalized_eq_injective_text_map.
 Print Assumptions p8_h9_swap_non_ascii_prefix_reorders_nested_normal_form.
+
+Section P8H9NormalizeTextInjectionOnValidStreams.
+
+Context (transform : list nat -> list nat).
+Hypothesis TextValidity :
+  forall bytes, p8_d2_text_valid (transform bytes) = p8_d2_text_valid bytes.
+Hypothesis InjectiveOnValid :
+  forall x y, p8_d2_text_valid x = true -> p8_d2_text_valid y = true ->
+    transform x = transform y -> x = y.
+
+(* Keep malformed streams unchanged to get a globally injective map.
+   Every accepted form has the same image with either text map. *)
+Local Definition p8_h9_guard_invalid_text (bytes : list nat) : list nat :=
+  if p8_d2_text_valid bytes then transform bytes else bytes.
+
+Local Lemma p8_h9_guard_text_validity : forall bytes,
+  p8_d2_text_valid (p8_h9_guard_invalid_text bytes) = p8_d2_text_valid bytes.
+Proof.
+  intro bytes. unfold p8_h9_guard_invalid_text.
+  now destruct (p8_d2_text_valid bytes) eqn:Valid; rewrite ?TextValidity, Valid.
+Qed.
+
+Local Lemma p8_h9_guard_text_injective : forall x y,
+  p8_h9_guard_invalid_text x = p8_h9_guard_invalid_text y -> x = y.
+Proof.
+  intros x y Equal.
+  pose proof (f_equal p8_d2_text_valid Equal) as Validity.
+  rewrite !p8_h9_guard_text_validity in Validity.
+  unfold p8_h9_guard_invalid_text in Equal. rewrite <- Validity in Equal.
+  destruct (p8_d2_text_valid x) eqn:Valid; [|exact Equal].
+  apply (InjectiveOnValid x y Valid); [now rewrite <- Validity|exact Equal].
+Qed.
+
+Local Fixpoint p8_h9_guard_form_agrees (f : P8D2Form) {struct f} :
+  p8_h9_all_text_valid f ->
+  p8_h9_map_text p8_h9_guard_invalid_text f = p8_h9_map_text transform f
+with p8_h9_guard_members_agree (xs : P8D2Forms) {struct xs} :
+  p8_h9_all_member_text_valid xs ->
+  p8_h9_map_member_text p8_h9_guard_invalid_text xs =
+  p8_h9_map_member_text transform xs
+with p8_h9_guard_fields_agree (xs : P8D2Fields) {struct xs} :
+  p8_h9_all_field_text_valid xs ->
+  p8_h9_map_field_text p8_h9_guard_invalid_text xs =
+  p8_h9_map_field_text transform xs.
+Proof.
+  - destruct f as [bytes|xs|xs|xs]; intro Valid; cbn.
+    + unfold p8_h9_all_text_valid in Valid.
+      unfold p8_h9_guard_invalid_text. now rewrite (Forall_inv Valid).
+    + now rewrite (p8_h9_guard_members_agree xs Valid).
+    + now rewrite (p8_h9_guard_members_agree xs Valid).
+    + now rewrite (p8_h9_guard_fields_agree xs Valid).
+  - destruct xs as [|x tail]; intro Valid; cbn; [reflexivity|].
+    unfold p8_h9_all_member_text_valid in Valid. cbn in Valid.
+    apply Forall_app in Valid as [Head Tail].
+    now rewrite (p8_h9_guard_form_agrees x Head), (p8_h9_guard_members_agree tail Tail).
+  - destruct xs as [|key x tail]; intro Valid; cbn; [reflexivity|].
+    unfold p8_h9_all_field_text_valid in Valid. cbn in Valid.
+    apply Forall_cons_iff in Valid as [Key Valid].
+    apply Forall_app in Valid as [Value Tail].
+    unfold p8_h9_guard_invalid_text at 1.
+    now rewrite Key, (p8_h9_guard_form_agrees x Value),
+      (p8_h9_guard_fields_agree tail Tail).
+Qed.
+
+Local Lemma p8_h9_all_text_valid_map_iff : forall mapText f,
+  (forall bytes, p8_d2_text_valid (mapText bytes) = p8_d2_text_valid bytes) ->
+  (p8_h9_all_text_valid (p8_h9_map_text mapText f) <-> p8_h9_all_text_valid f).
+Proof.
+  intros mapText f Preserves.
+  unfold p8_h9_all_text_valid.
+  rewrite p8_h9_map_form_texts, Forall_map, !Forall_forall.
+  split; intros Valid bytes Present; specialize (Valid bytes Present);
+    now rewrite Preserves in *.
+Qed.
+
+Local Lemma p8_h9_normalize_guarded_text_agrees : forall f,
+  p8_h9_normalize_form (p8_h9_map_text p8_h9_guard_invalid_text f) =
+  p8_h9_normalize_form (p8_h9_map_text transform f).
+Proof.
+  intro f.
+  assert (Accepted : forall mapText representative,
+    (forall bytes, p8_d2_text_valid (mapText bytes) = p8_d2_text_valid bytes) ->
+    p8_h9_normalize_form (p8_h9_map_text mapText f) = Some representative ->
+    p8_h9_all_text_valid f).
+  { intros mapText representative Preserves Normalizes.
+    assert (Domain : p8_h9_normalizable_form (p8_h9_map_text mapText f)).
+    { apply p8_h9_normalize_form_domain. now exists representative. }
+    apply (proj1 (p8_h9_all_text_valid_map_iff mapText f Preserves)).
+    exact (proj1 (proj1 (p8_h9_normalizable_form_factors _) Domain)). }
+  destruct (p8_h9_normalize_form (p8_h9_map_text p8_h9_guard_invalid_text f))
+    as [guarded|] eqn:Guarded.
+  - rewrite (p8_h9_guard_form_agrees f
+      (Accepted _ _ p8_h9_guard_text_validity Guarded)) in Guarded.
+    now rewrite Guarded.
+  - destruct (p8_h9_normalize_form (p8_h9_map_text transform f))
+      as [mapped|] eqn:Mapped; [|reflexivity].
+    rewrite (p8_h9_guard_form_agrees f (Accepted _ _ TextValidity Mapped)),
+      Mapped in Guarded. discriminate.
+Qed.
+
+Theorem p8_h9_normalize_refusal_injective_on_valid_text : forall f,
+  p8_h9_normalize_form (p8_h9_map_text transform f) = None <->
+  p8_h9_normalize_form f = None.
+Proof.
+  intro f. rewrite <- p8_h9_normalize_guarded_text_agrees.
+  now apply p8_h9_normalize_refusal_injective_text_map;
+    [apply p8_h9_guard_text_injective | apply p8_h9_guard_text_validity].
+Qed.
+
+Theorem p8_h9_normalize_injective_on_valid_text_renormalizes : forall f,
+  p8_h9_normalize_form (p8_h9_map_text transform f) =
+  match p8_h9_normalize_form f with
+  | Some representative =>
+      p8_h9_normalize_form (p8_h9_map_text transform representative)
+  | None => None
+  end.
+Proof.
+  intro f. rewrite <- p8_h9_normalize_guarded_text_agrees.
+  rewrite (p8_h9_normalize_injective_text_map_renormalizes _
+    p8_h9_guard_text_injective p8_h9_guard_text_validity).
+  destruct (p8_h9_normalize_form f); [apply p8_h9_normalize_guarded_text_agrees|reflexivity].
+Qed.
+
+Theorem p8_h9_compare_normalized_eq_injective_on_valid_text : forall x y,
+  p8_h9_compare_normalized (p8_h9_map_text transform x)
+    (p8_h9_map_text transform y) = Some Eq <->
+  p8_h9_compare_normalized x y = Some Eq.
+Proof.
+  intros x y.
+  assert (Compare : p8_h9_compare_normalized (p8_h9_map_text transform x)
+      (p8_h9_map_text transform y) =
+    p8_h9_compare_normalized (p8_h9_map_text p8_h9_guard_invalid_text x)
+      (p8_h9_map_text p8_h9_guard_invalid_text y)).
+  { unfold p8_h9_compare_normalized. now rewrite !p8_h9_normalize_guarded_text_agrees. }
+  rewrite Compare.
+  now apply p8_h9_compare_normalized_eq_injective_text_map;
+    [apply p8_h9_guard_text_injective | apply p8_h9_guard_text_validity].
+Qed.
+
+End P8H9NormalizeTextInjectionOnValidStreams.
+
+Example p8_h9_nonmonotone_valid_injection_collapses_only_malformed :
+  let key := [195; 169] in
+  let extended := [195; 169; 0] in
+  let transform := fun bytes =>
+    if p8_d2_text_valid bytes then
+      if list_eq_dec Nat.eq_dec bytes key then extended
+      else if list_eq_dec Nat.eq_dec bytes extended then key else bytes
+    else [128] in
+  let value := fun bytes => P8D2Ordered (P8D2Cons (P8D2Atom bytes) P8D2Nil) in
+  let record := fun bytes => P8D2Record
+    (P8D2FieldCons key (value key)
+      (P8D2FieldCons extended (value bytes) P8D2FieldNil)) in
+  let expected := P8D2Record
+    (P8D2FieldCons key (value key)
+      (P8D2FieldCons extended (value extended) P8D2FieldNil)) in
+  transform [254] = transform [255] /\
+  p8_d2_valid_form (p8_h9_map_text transform (record extended)) = false /\
+  p8_h9_normalize_form (p8_h9_map_text transform (record extended)) = Some expected /\
+  p8_h9_normalize_form (p8_h9_map_text transform (record [254])) = None /\
+  p8_h9_normalize_form (p8_h9_map_text transform (record [255])) = None.
+Proof. vm_compute. repeat split. Qed.
+
+Print Assumptions p8_h9_guard_text_validity.
+Print Assumptions p8_h9_guard_text_injective.
+Print Assumptions p8_h9_guard_form_agrees.
+Print Assumptions p8_h9_guard_members_agree.
+Print Assumptions p8_h9_guard_fields_agree.
+Print Assumptions p8_h9_all_text_valid_map_iff.
+Print Assumptions p8_h9_normalize_guarded_text_agrees.
+Print Assumptions p8_h9_normalize_refusal_injective_on_valid_text.
+Print Assumptions p8_h9_normalize_injective_on_valid_text_renormalizes.
+Print Assumptions p8_h9_compare_normalized_eq_injective_on_valid_text.
+Print Assumptions p8_h9_nonmonotone_valid_injection_collapses_only_malformed.
