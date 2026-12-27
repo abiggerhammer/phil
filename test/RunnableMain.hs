@@ -4,6 +4,7 @@ module Main (main) where
 
 import Data.Char (ord)
 import Data.Foldable (toList)
+import Data.List (nub, permutations)
 import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -109,6 +110,13 @@ main = do
     , test "closed U32 retains shared intermediate fan-out and checks both branches before reconvergence" closedSharedIntermediateFanout
     , test "closed U32 preserves independent checked declaration order even when only one result is returned" closedIndependentDeclarationOrder
     , test "closed U32 joins computed aliases at the maximum after checked cancellation" closedComputedAliasCancellation
+    , test "closed U32 first refusal distinguishes an overflowing operation from a literal in the other operand" closedCompetingLiteralOperation
+    , test "closed U32 decimal admission never truncates at 64 or 128 bits" closedWideDecimalLiteral
+    , test "closed U32 keeps supplementary-plane operand identity and CRLF byte extents" closedSupplementaryPlaneOperands
+    , test "closed U32 binds target-specific arithmetic modules and text independently of source order" closedTargetArithmeticReplay
+    , test "closed U32 rejects reordered, repeated and omitted evidence commitments before accepting ordered operands" closedCommitmentInventory
+    , test "closed U32 orders definitions and first refusals across double-digit source and SSA identities" closedDoubleDigitOrder
+    , test "closed U32 adds independently checked high-bit products only after a legal one-step reduction" closedHighBitProductSum
     , test "closed U32 multiplication admits the exact last quotient and refuses the next before repair" closedProductQuotientBoundary
     , test "closed U32 rejects equal-result arithmetic operator substitution in all evidence layers" closedEqualResultOperatorReplay
     , test "closed U32 admits exact additive complements and refuses one-step repaired range failures" closedAdditiveThresholds
@@ -4430,5 +4438,540 @@ closedComputedAliasCancellation = all check supportedCompilerTargets
                        (N1BRaw tag otherGraph otherLLVM otherBytes [src,otherG,otherM,otherT]) == ssaRefusal
                   && verifyN1BRaw target file variant
                        (N1BRaw otherTag graph llvm bytes [otherSrc,g,m,t]) == ssaRefusal
+              _ -> False
+        _ -> False
+
+
+-- A zero product will not excuse either child. One child checks an
+-- addition and the other checks a literal before subtraction. Independent
+-- repairs reveal the other refusal; reversing the groups reverses which
+-- one is reached first. Equal-valued distinct roots are not interchangeable
+-- in the successful source projection or ordered SSA evidence.
+closedCompetingLiteralOperation :: Bool
+closedCompetingLiteralOperation = all check supportedCompilerTargets
+  where
+    file = "closed-competing-literal-operation.phil"
+    fixture subFirst swapped addBad literalBad = arithSource
+      ("let a=4294967295; let b=4294967295; return " <> first <> "*" <> second <> ";")
+      where
+        (addRoot,subRoot) = if swapped then ("b","a") else ("a","b")
+        addition = "(" <> addRoot <> "+" <> (if addBad then "0000000001" else "0000000000") <> ")"
+        subtraction = "(" <> subRoot <> "-" <> (if literalBad then "4294967296" else "4294967295") <> ")"
+        (first,second) = if subFirst then (subtraction,addition) else (addition,subtraction)
+    source subFirst swapped = fixture subFirst swapped False False
+    extent i j start end = UIntExtent i j start end start end
+    operation subFirst = RunnableClosedUIntError
+      (ClosedUIntOperation (if subFirst then "s2:rRG" else "s2:rLG")
+        (if subFirst then extent 23 26 89 101 else extent 17 20 74 86)
+        (if subFirst then extent 24 25 90 91 else extent 18 19 75 76)
+        ClosedUIntAdd 4294967295 1 4294967296 (ClosedUIntResultOutOfRange 32 4294967296))
+    literal subFirst = RunnableClosedUIntError
+      (ClosedUIntLiteral (if subFirst then "s2:rLGR" else "s2:rRGR")
+        (if subFirst then extent 19 20 76 86 else extent 25 26 91 101)
+        "4294967296" (ClosedUIntLiteralOutOfRange 32 4294967296))
+    expected subFirst addBad literalBad
+      | literalBad && (subFirst || not addBad) = literal subFirst
+      | otherwise = operation subFirst
+    rows subFirst swapped =
+      let (addReg,subReg) = if swapped then ("%n1b1","%n1b0") else ("%n1b0","%n1b1")
+          (firstLiteral,firstOp,firstRoot,secondLiteral,secondOp,secondRoot) =
+            if subFirst then ("4294967295","sub",subReg,"0","add",addReg)
+                        else ("0","add",addReg,"4294967295","sub",subReg)
+      in [ "define i32 @main() {", "entry:"
+         , "  %n1b0 = add i32 0, 4294967295", "  %n1b1 = add i32 0, 4294967295"
+         , "  %n1b2 = add i32 0, " <> firstLiteral
+         , "  %n1b3 = " <> firstOp <> " i32 " <> firstRoot <> ", %n1b2"
+         , "  %n1b4 = add i32 0, " <> secondLiteral
+         , "  %n1b5 = " <> secondOp <> " i32 " <> secondRoot <> ", %n1b4"
+         , "  %n1b6 = mul i32 %n1b3, %n1b5", "  ret i32 %n1b6", "}" ]
+    projectionRefusal = Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+    ssaRefusal = Left (RunnableClosedUIntError
+      (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+    check target = all (exercise target) [(subFirst,swapped) | subFirst <- [False,True], swapped <- [False,True]]
+    exercise target (subFirst,swapped) =
+      let good = source subFirst swapped
+          other = source subFirst (not swapped)
+      in case (compileRunnableForTarget target file good,compileN1BForTarget target file good,
+               compileRunnableForTarget target file other,compileN1BForTarget target file other) of
+        (Right one,Right oneSSA,Right two,Right twoSSA) ->
+          let original = runnableSystemsArtifact one
+              alternate = runnableSystemsArtifact two
+              refuses (addBad,literalBad) =
+                let bad = fixture subFirst swapped addBad literalBad
+                    err = expected subFirst addBad literalBad
+                in compileRunnableForTarget target file bad == Left err
+                  && verifyRunnableSourceProjection file bad original == Left err
+                  && compileN1BForTarget target file bad == Left err
+                  && verifyN1BRaw target file bad (n1bRaw oneSSA) == Left err
+          in arithResult 0 one && arithResult 0 two
+            && systemsArtifactProgram original == systemsArtifactProgram alternate
+            && verifyRunnableSourceProjection file good original == Right ()
+            && verifyRunnableSourceProjection file other alternate == Right ()
+            && verifyRunnableSourceProjection file good alternate == projectionRefusal
+            && drop 2 (Text.lines (n1bLLVMText oneSSA)) == rows subFirst swapped
+            && verifyN1BRaw target file good (n1bRaw oneSSA) == Right oneSSA
+            && verifyN1BRaw target file other (n1bRaw twoSSA) == Right twoSSA
+            && all refuses [(True,True),(True,False),(False,True)]
+            && case (n1bRaw oneSSA,n1bRaw twoSSA) of
+              (N1BRaw tag graph _ _ [src,_,_,_],
+               N1BRaw otherTag otherGraph otherLLVM otherText [otherSrc,g,m,t]) ->
+                tag == otherTag && src /= otherSrc && graph /= otherGraph
+                  && verifyN1BRaw target file good
+                       (N1BRaw tag otherGraph otherLLVM otherText [src,g,m,t]) == ssaRefusal
+              _ -> False
+        _ -> False
+
+-- Decimal admission must be mathematical even beyond the machine word.
+-- The rejected values below have low 64/128 bits equal to a legal zero
+-- or U32 maximum. They cannot be truncated into a useful zero product or
+-- an equally valued binding. Forty-character padding keeps exact sites
+-- fixed across the accepted and rejected inputs.
+closedWideDecimalLiteral :: Bool
+closedWideDecimalLiteral = all check supportedCompilerTargets
+  where
+    file = "closed-wide-decimal-literal.phil"
+    high = 4294967295 :: Integer
+    padded = Text.justifyRight 40 '0' . Text.pack . show
+    fixture a b multiple swapped = arithSource
+      ("let a=" <> padded a <> "; let b=" <> padded b <> "; return ("
+        <> (if swapped then "b-a" else "a-b") <> ")*" <> padded multiple <> ";")
+    good = fixture high high high False
+    wide = [18446744073709551616,18446744078004518911,
+            340282366920938463463374607431768211456,
+            340282366920938463463374607436063178751]
+    extent i j start end = UIntExtent i j start end start end
+    literal site location value = RunnableClosedUIntError
+      (ClosedUIntLiteral site location (padded value) (ClosedUIntLiteralOutOfRange 32 value))
+    rejected value =
+      [ (fixture value high high False,literal "s0:r" (extent 8 9 36 76) value)
+      , (fixture high value high False,literal "s1:r" (extent 13 14 84 124) value)
+      , (fixture high high value False,literal "s2:rR" (extent 22 23 139 179) value)
+      , (fixture high high value True,literal "s2:rR" (extent 22 23 139 179) value) ]
+    instructions multiple swapped =
+      [ "define i32 @main() {", "entry:"
+      , "  %n1b0 = add i32 0, 4294967295", "  %n1b1 = add i32 0, 4294967295"
+      , "  %n1b2 = sub i32 " <> (if swapped then "%n1b1, %n1b0" else "%n1b0, %n1b1")
+      , "  %n1b3 = add i32 0, " <> Text.pack (show multiple)
+      , "  %n1b4 = mul i32 %n1b2, %n1b3", "  ret i32 %n1b4", "}" ]
+    check target = case (compileRunnableForTarget target file good,compileN1BForTarget target file good) of
+      (Right carrier,Right carrierSSA) ->
+        let artifact = runnableSystemsArtifact carrier
+            rejects (source,err) =
+              compileRunnableForTarget target file source == Left err
+              && verifyRunnableSourceProjection file source artifact == Left err
+              && compileN1BForTarget target file source == Left err
+              && verifyN1BRaw target file source (n1bRaw carrierSSA) == Left err
+            accepts multiple swapped =
+              let source = fixture high high multiple swapped
+              in case (compileRunnableForTarget target file source,compileN1BForTarget target file source) of
+                (Right result,Right ssa) -> arithResult 0 result
+                  && verifyRunnableSourceProjection file source (runnableSystemsArtifact result) == Right ()
+                  && drop 2 (Text.lines (n1bLLVMText ssa)) == instructions multiple swapped
+                  && verifyN1BRaw target file source (n1bRaw ssa) == Right ssa
+                _ -> False
+            alternateSource = fixture high high high True
+            refusesRebound = case (compileRunnableForTarget target file alternateSource,compileN1BForTarget target file alternateSource) of
+              (Right alternate,Right alternateSSA) ->
+                let other = runnableSystemsArtifact alternate
+                in systemsArtifactProgram artifact == systemsArtifactProgram other
+                  && verifyRunnableSourceProjection file good other ==
+                       Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+                  && case (n1bRaw carrierSSA,n1bRaw alternateSSA) of
+                    (N1BRaw tag graph _ _ [src,_,_,_],N1BRaw otherTag otherGraph llvm bytes [otherSrc,g,m,t]) ->
+                      tag == otherTag && src /= otherSrc && graph /= otherGraph
+                        && verifyN1BRaw target file good (N1BRaw tag otherGraph llvm bytes [src,g,m,t]) ==
+                          Left (RunnableClosedUIntError
+                            (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+                    _ -> False
+              _ -> False
+        in all (uncurry accepts) [(multiple,swappedOrder) | multiple <- [0,high], swappedOrder <- [False,True]]
+          && all rejects (concatMap rejected wide) && refusesRebound
+      _ -> False
+
+
+-- The two supplementary-plane letters occupy one Text position but four
+-- UTF-8 bytes each. A supplementary-plane comment before the CRLF adds
+-- another three bytes relative to its Text position. Swapping the equal
+-- roots preserves the scalar result, whereas replacing subtraction by
+-- multiplication fails before the outer multiply can be reached.
+closedSupplementaryPlaneOperands :: Bool
+closedSupplementaryPlaneOperands = all check supportedCompilerTargets
+  where
+    file = "closed-supplementary-plane.phil"
+    fixture lhs rhs op comment = arithSource
+      ("let 𐐀=4294967295; let 𐐁=4294967295; return ("
+        <> lhs <> " // " <> comment <> "\r\n " <> op <> " " <> rhs <> ")*𐐀;")
+    first = fixture "𐐀" "𐐁" "-" "🐈"
+    second = fixture "𐐁" "𐐀" "-" "🐈"
+    narrow = fixture "𐐀" "𐐁" "-" "x"
+    bad = fixture "𐐀" "𐐁" "*" "🐈"
+    narrowBad = fixture "𐐀" "𐐁" "*" "x"
+    expected whole operator = RunnableClosedUIntError
+      (ClosedUIntOperation "s2:rLG" whole operator ClosedUIntMultiply
+        4294967295 4294967295 18446744065119617025
+        (ClosedUIntResultOutOfRange 32 18446744065119617025))
+    negative =
+      [ (bad, expected (UIntExtent 17 20 74 86 80 101)
+                       (UIntExtent 18 19 83 85 95 97))
+      , (narrowBad, expected (UIntExtent 17 20 74 86 80 98)
+                             (UIntExtent 18 19 83 85 92 94)) ]
+    rows lhs rhs =
+      [ "define i32 @main() {", "entry:"
+      , "  %n1b0 = add i32 0, 4294967295"
+      , "  %n1b1 = add i32 0, 4294967295"
+      , "  %n1b2 = sub i32 " <> lhs <> ", " <> rhs
+      , "  %n1b3 = mul i32 %n1b2, %n1b0"
+      , "  ret i32 %n1b3", "}" ]
+    projectionRefusal = Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+    ssaRefusal = Left (RunnableClosedUIntError
+      (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+    check target =
+      case (compileRunnableForTarget target file first,compileN1BForTarget target file first) of
+        (Right original,Right originalSSA) ->
+          arithResult 0 original
+          && verifyRunnableSourceProjection file first (runnableSystemsArtifact original) == Right ()
+          && drop 2 (Text.lines (n1bLLVMText originalSSA)) == rows "%n1b0" "%n1b1"
+          && verifyN1BRaw target file first (n1bRaw originalSSA) == Right originalSSA
+          && all (refuses target original originalSSA) negative
+          && replacement target original originalSSA second (rows "%n1b1" "%n1b0") False
+          && replacement target original originalSSA narrow (rows "%n1b0" "%n1b1") True
+        _ -> False
+    refuses target original originalSSA (source,err) =
+      compileRunnableForTarget target file source == Left err
+      && verifyRunnableSourceProjection file source (runnableSystemsArtifact original) == Left err
+      && compileN1BForTarget target file source == Left err
+      && verifyN1BRaw target file source (n1bRaw originalSSA) == Left err
+    replacement target original originalSSA source expectedRows sameModule =
+      case (compileRunnableForTarget target file source,compileN1BForTarget target file source) of
+        (Right changed,Right changedSSA) ->
+          let originalArtifact = runnableSystemsArtifact original
+              changedArtifact = runnableSystemsArtifact changed
+          in arithResult 0 changed
+            && systemsArtifactProgram originalArtifact == systemsArtifactProgram changedArtifact
+            && verifyRunnableSourceProjection file source changedArtifact == Right ()
+            && verifyRunnableSourceProjection file first changedArtifact == projectionRefusal
+            && verifyRunnableSourceProjection file source originalArtifact == projectionRefusal
+            && drop 2 (Text.lines (n1bLLVMText changedSSA)) == expectedRows
+            && verifyN1BRaw target file source (n1bRaw changedSSA) == Right changedSSA
+            && case (n1bRaw originalSSA,n1bRaw changedSSA) of
+              (N1BRaw tag graph llvm bytes [src,g,m,t],
+               N1BRaw otherTag otherGraph otherLLVM otherBytes [otherSrc,otherG,otherM,otherT]) ->
+                tag == otherTag && src /= otherSrc && graph /= otherGraph
+                  && (llvm == otherLLVM) == sameModule && (bytes == otherBytes) == sameModule
+                  && verifyN1BRaw target file first
+                       (N1BRaw tag otherGraph otherLLVM otherBytes [src,otherG,otherM,otherT]) == ssaRefusal
+                  && verifyN1BRaw target file source
+                       (N1BRaw otherTag graph llvm bytes [otherSrc,g,m,t]) == ssaRefusal
+              _ -> False
+        _ -> False
+
+
+-- Both target profiles consume precisely the same checked ordered U32 graph.
+-- Their LLVM module and text commitments are nevertheless separate authority
+-- boundaries. Exercise a maximum-valued result with distinct equal operands,
+-- then try internally digest-consistent cross-target layer substitutions.
+-- The bad sources also pin the first range refusal before a target replay
+-- can be diagnosed, including the later addition after a valid subtraction.
+closedTargetArithmeticReplay :: Bool
+closedTargetArithmeticReplay = all exercise
+  [(target,other) | target <- supportedCompilerTargets,
+                   other <- supportedCompilerTargets, target /= other]
+  where
+    file = "closed-target-arithmetic-replay.phil"
+    fixture a b swapped = arithSource
+      ("let a=" <> a <> "; let b=" <> b <> "; let c=2147483647; return "
+        <> (if swapped then "(b-a)+(a+c);" else "(a-b)+(b+c);"))
+    source = fixture "2147483648" "2147483648" False
+    alternate = fixture "2147483648" "2147483648" True
+    extent i j start end = UIntExtent i j start end start end
+    fails site whole operator op lhs rhs result = RunnableClosedUIntError
+      (ClosedUIntOperation site whole operator op lhs rhs result
+        (ClosedUIntResultOutOfRange 32 result))
+    negative =
+      [ (fixture "2147483647" "2147483648" False,
+          fails "s3:rLG" (extent 22 25 92 95) (extent 23 24 93 94)
+            ClosedUIntSubtract 2147483647 2147483648 (-1))
+      , (fixture "2147483649" "2147483648" False,
+          fails "s3:r" (extent 21 32 91 102) (extent 26 27 96 97)
+            ClosedUIntAdd 1 4294967295 4294967296)
+      , (fixture "2147483649" "2147483649" False,
+          fails "s3:rRG" (extent 28 31 98 101) (extent 29 30 99 100)
+            ClosedUIntAdd 2147483649 2147483647 4294967296) ]
+    rows swapped =
+      [ "define i32 @main() {", "entry:"
+      , "  %n1b0 = add i32 0, 2147483648"
+      , "  %n1b1 = add i32 0, 2147483648"
+      , "  %n1b2 = add i32 0, 2147483647"
+      , "  %n1b3 = sub i32 " <> (if swapped then "%n1b1, %n1b0" else "%n1b0, %n1b1")
+      , "  %n1b4 = add i32 " <> (if swapped then "%n1b0, %n1b2" else "%n1b1, %n1b2")
+      , "  %n1b5 = add i32 %n1b3, %n1b4", "  ret i32 %n1b5", "}" ]
+    ssaRefusal = Left (RunnableClosedUIntError
+      (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+    projectionRefusal = Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+    exercise (target,other) =
+      case (compileRunnableForTarget target file source, compileRunnableForTarget other file source,
+            compileRunnableForTarget target file alternate,
+            compileN1BForTarget target file source, compileN1BForTarget other file source,
+            compileN1BForTarget other file alternate) of
+        (Right one,Right two,Right changed,Right oneSSA,Right twoSSA,Right changedSSA) ->
+          let artifact = runnableSystemsArtifact one
+              refuses (bad,err) =
+                compileRunnableForTarget target file bad == Left err
+                  && verifyRunnableSourceProjection file bad artifact == Left err
+                  && compileN1BForTarget target file bad == Left err
+                  && verifyN1BRaw target file bad (n1bRaw twoSSA) == Left err
+          in all (arithResult 4294967295) [one,two,changed]
+            && artifact == runnableSystemsArtifact two
+            && systemsArtifactProgram artifact ==
+                 systemsArtifactProgram (runnableSystemsArtifact changed)
+            && verifyRunnableSourceProjection file source artifact == Right ()
+            && verifyRunnableSourceProjection file alternate (runnableSystemsArtifact changed) == Right ()
+            && verifyRunnableSourceProjection file source (runnableSystemsArtifact changed) == projectionRefusal
+            && drop 2 (Text.lines (n1bLLVMText oneSSA)) == rows False
+            && drop 2 (Text.lines (n1bLLVMText twoSSA)) == rows False
+            && drop 2 (Text.lines (n1bLLVMText changedSSA)) == rows True
+            && verifyN1BRaw target file source (n1bRaw oneSSA) == Right oneSSA
+            && verifyN1BRaw other file source (n1bRaw twoSSA) == Right twoSSA
+            && verifyN1BRaw other file alternate (n1bRaw changedSSA) == Right changedSSA
+            && all refuses negative
+            && case (n1bRaw oneSSA,n1bRaw twoSSA,n1bRaw changedSSA) of
+              (N1BRaw tag graph llvm bytes [src,g,m,t],
+               N1BRaw otherTag otherGraph otherLLVM otherBytes [otherSrc,otherG,otherM,otherT],
+               N1BRaw altTag altGraph altLLVM altBytes [altSrc,altG,altM,altT]) ->
+                tag == otherTag && tag == altTag && graph == otherGraph
+                  && src == otherSrc && g == otherG && llvm /= otherLLVM && bytes /= otherBytes
+                  && m /= otherM && t /= otherT && altSrc /= src && altGraph /= graph
+                  && all (\raw -> verifyN1BRaw target file source raw == ssaRefusal)
+                    [ N1BRaw tag graph otherLLVM bytes [src,g,otherM,t]
+                    , N1BRaw tag graph llvm otherBytes [src,g,m,otherT]
+                    , N1BRaw tag graph otherLLVM otherBytes [src,g,otherM,otherT]
+                    , N1BRaw tag altGraph altLLVM altBytes [src,altG,altM,altT] ]
+                  && verifyN1BRaw other file source
+                       (N1BRaw tag altGraph altLLVM altBytes [src,altG,altM,altT]) == ssaRefusal
+              _ -> False
+        _ -> False
+
+-- The four N1B digests form an ordered, exact inventory, not a set of
+-- claims. Exercise all nonidentity permutations plus repeated, omitted and
+-- extra entries on a legal near-limit product of distinct equal binders.
+-- Keep the actual graph/module/text unchanged when mutating the inventory.
+-- Even a malformed inventory must not obscure the first source refusal.
+closedCommitmentInventory :: Bool
+closedCommitmentInventory = all check supportedCompilerTargets
+  where
+    file = "closed-commitment-inventory.phil"
+    fixture a b swapped = arithSource
+      ("let a=" <> a <> "; let b=" <> b <> "; return "
+        <> (if swapped then "(b-a)+(a*b);" else "(a-b)+(b*a);"))
+    source = fixture "65535" "65535" False
+    alternate = fixture "65535" "65535" True
+    instructions swapped =
+      [ "define i32 @main() {", "entry:"
+      , "  %n1b0 = add i32 0, 65535", "  %n1b1 = add i32 0, 65535"
+      , "  %n1b2 = sub i32 " <> (if swapped then "%n1b1, %n1b0" else "%n1b0, %n1b1")
+      , "  %n1b3 = mul i32 " <> (if swapped then "%n1b0, %n1b1" else "%n1b1, %n1b0")
+      , "  %n1b4 = add i32 %n1b2, %n1b3", "  ret i32 %n1b4", "}" ]
+    shapeRefusal = Left (RunnableClosedUIntError
+      (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+    projectionRefusal = Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+    badSources =
+      [ (fixture "65535" "65536" False,
+          RunnableClosedUIntError (ClosedUIntOperation "s2:rLG"
+            (UIntExtent 17 20 64 67 64 67) (UIntExtent 18 19 65 66 65 66)
+            ClosedUIntSubtract 65535 65536 (-1) (ClosedUIntResultOutOfRange 32 (-1))))
+      , (fixture "65536" "65536" False,
+          RunnableClosedUIntError (ClosedUIntOperation "s2:rRG"
+            (UIntExtent 23 26 70 73 70 73) (UIntExtent 24 25 71 72 71 72)
+            ClosedUIntMultiply 65536 65536 4294967296
+            (ClosedUIntResultOutOfRange 32 4294967296))) ]
+    check target =
+      case (compileRunnableForTarget target file source, compileRunnableForTarget target file alternate,
+            compileN1BForTarget target file source, compileN1BForTarget target file alternate) of
+        (Right one,Right two,Right oneSSA,Right twoSSA) ->
+          let artifact = runnableSystemsArtifact one
+              otherArtifact = runnableSystemsArtifact two
+          in all (arithResult 4294836225) [one,two]
+            && systemsArtifactProgram artifact == systemsArtifactProgram otherArtifact
+            && verifyRunnableSourceProjection file source artifact == Right ()
+            && verifyRunnableSourceProjection file alternate otherArtifact == Right ()
+            && verifyRunnableSourceProjection file source otherArtifact == projectionRefusal
+            && drop 2 (Text.lines (n1bLLVMText oneSSA)) == instructions False
+            && drop 2 (Text.lines (n1bLLVMText twoSSA)) == instructions True
+            && verifyN1BRaw target file source (n1bRaw oneSSA) == Right oneSSA
+            && verifyN1BRaw target file alternate (n1bRaw twoSSA) == Right twoSSA
+            && case (n1bRaw oneSSA,n1bRaw twoSSA) of
+              (N1BRaw tag graph llvm bytes ds@[src,g,m,t],
+               N1BRaw _ otherGraph otherLLVM otherBytes otherDs) ->
+                let exact = [digestText ("phil/n1b/v1/source:" <> source),
+                             digestText ("phil/n1b/v1/graph:" <> Text.pack (show graph)),
+                             digestText ("phil/n1b/v1/module:" <> Text.pack (show llvm)),
+                             digestText ("phil/n1b/v1/text:" <> bytes)]
+                    raw changed = N1BRaw tag graph llvm bytes changed
+                    omitted = [take i ds ++ drop (i+1) ds | i <- [0..3]]
+                    repeated = [take i ds ++ [d] ++ drop (i+1) ds
+                               | (i,original) <- zip [0..] ds, d <- ds, d /= original]
+                    extras = [take i ds ++ [d] ++ drop i ds | i <- [0..4], d <- ds]
+                    mutations = filter (/= ds) (permutations ds) ++ omitted ++ repeated ++ extras
+                    refusal (bad,err) =
+                      compileRunnableForTarget target file bad == Left err
+                        && verifyRunnableSourceProjection file bad artifact == Left err
+                        && compileN1BForTarget target file bad == Left err
+                        && verifyN1BRaw target file bad (raw [t,m,g,src]) == Left err
+                in ds == exact && length (nub ds) == 4
+                  && length mutations == 59
+                  && graph /= otherGraph && llvm /= otherLLVM && bytes /= otherBytes
+                  && all (\changed -> verifyN1BRaw target file source (raw changed) == shapeRefusal)
+                         mutations
+                  && verifyN1BRaw target file source (raw otherDs) == shapeRefusal
+                  && all refusal badSources
+              _ -> False
+        _ -> False
+
+-- Textual sorting of s10 before s9 (or %n1b10 before %n1b9) must never
+-- change source evaluation or graph order. Distinct near-limit products
+-- straddle both identity boundaries: their equal values do not license
+-- exchanging them, even though the two emitted products are equal.
+closedDoubleDigitOrder :: Bool
+closedDoubleDigitOrder = all check supportedCompilerTargets
+  where
+    file = "closed-double-digit-order.phil"
+    prefix = "let a=65535; let b=65535; let c=65536; let d=0; let e=1; "
+          <> "let f=2; let g=3; let h=4; let i=5; "
+    fixture left right result = arithSource
+      (prefix <> "let j=" <> left <> "; let k=" <> right <> "; return " <> result <> ";")
+    source = fixture "a*b" "b*a" "j-k"
+    alternate = fixture "b*a" "a*b" "k-j"
+    values = [65535,65535,65536,0,1,2,3,4,5] :: [Integer]
+    extent i j start end = UIntExtent i j start end start end
+    jOp = extent 54 55 130 131
+    kOp = extent 61 62 141 142
+    retOp = extent 66 67 153 154
+    rows swapped =
+      ["define i32 @main() {","entry:"]
+      ++ zipWith (\i v -> "  %n1b" <> Text.pack (show i) <> " = add i32 0, " <> Text.pack (show v))
+           [0..8 :: Int] values
+      ++ (if swapped then
+           ["  %n1b9 = mul i32 %n1b1, %n1b0","  %n1b10 = mul i32 %n1b0, %n1b1",
+            "  %n1b11 = sub i32 %n1b10, %n1b9"]
+         else
+           ["  %n1b9 = mul i32 %n1b0, %n1b1","  %n1b10 = mul i32 %n1b1, %n1b0",
+            "  %n1b11 = sub i32 %n1b9, %n1b10"])
+      ++ ["  ret i32 %n1b11","}"]
+    failure site whole operator op lhs rhs result = RunnableClosedUIntError
+      (ClosedUIntOperation site whole operator op lhs rhs result (ClosedUIntResultOutOfRange 32 result))
+    negative =
+      [ (fixture "c*c" "d-e" "j-k",failure "s9:r" (extent 53 56 129 132)
+           jOp ClosedUIntMultiply 65536 65536 4294967296)
+      , (fixture "d-e" "c*c" "j-k",failure "s9:r" (extent 53 56 129 132)
+           jOp ClosedUIntSubtract 0 1 (-1))
+      , (fixture "a*b" "c*c" "j-k",failure "s10:r" (extent 60 63 140 143)
+           kOp ClosedUIntMultiply 65536 65536 4294967296)
+      , (fixture "a*b" "b*c" "j-k",failure "s11:r" (extent 65 68 152 155)
+           retOp ClosedUIntSubtract 4294836225 4294901760 (-65535)) ]
+    projectionRefusal = Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+    shapeRefusal = Left (RunnableClosedUIntError
+      (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+    check target =
+      case (compileRunnableForTarget target file source,compileRunnableForTarget target file alternate,
+            compileN1BForTarget target file source,compileN1BForTarget target file alternate) of
+        (Right one,Right two,Right oneSSA,Right twoSSA) ->
+          let artifact = runnableSystemsArtifact one
+              otherArtifact = runnableSystemsArtifact two
+              refuses (bad,err) =
+                compileRunnableForTarget target file bad == Left err
+                  && verifyRunnableSourceProjection file bad artifact == Left err
+                  && compileN1BForTarget target file bad == Left err
+                  && verifyN1BRaw target file bad (n1bRaw oneSSA) == Left err
+          in all (arithResult 0) [one,two] && systemsArtifactProgram artifact == systemsArtifactProgram otherArtifact
+            && verifyRunnableSourceProjection file source artifact == Right ()
+            && verifyRunnableSourceProjection file alternate otherArtifact == Right ()
+            && verifyRunnableSourceProjection file source otherArtifact == projectionRefusal
+            && verifyRunnableSourceProjection file alternate artifact == projectionRefusal
+            && drop 2 (Text.lines (n1bLLVMText oneSSA)) == rows False
+            && drop 2 (Text.lines (n1bLLVMText twoSSA)) == rows True
+            && verifyN1BRaw target file source (n1bRaw oneSSA) == Right oneSSA
+            && verifyN1BRaw target file alternate (n1bRaw twoSSA) == Right twoSSA
+            && all refuses negative
+            && case (n1bRaw oneSSA,n1bRaw twoSSA) of
+              (N1BRaw tag graph llvm bytes [src,g,m,t],
+               N1BRaw otherTag otherGraph otherLLVM otherText [otherSrc,otherG,otherM,otherT]) ->
+                tag == otherTag && src /= otherSrc && graph /= otherGraph
+                  && verifyN1BRaw target file source
+                       (N1BRaw tag otherGraph otherLLVM otherText [src,otherG,otherM,otherT]) == shapeRefusal
+                  && verifyN1BRaw target file alternate
+                       (N1BRaw tag graph llvm bytes [otherSrc,g,m,t]) == shapeRefusal
+              _ -> False
+        _ -> False
+
+-- Two independently checked products may both equal 2^31. Reducing either
+-- product by one before addition reaches U32 max; reducing the sum after
+-- addition instead must not rescue the overflowing intermediate. The two
+-- products and their equal-valued roots remain distinct in both evidence paths.
+closedHighBitProductSum :: Bool
+closedHighBitProductSum = all check supportedCompilerTargets
+  where
+    file = "closed-high-bit-product-sum.phil"
+    fixture a b result = arithSource
+      ("let a=" <> a <> "; let b=" <> b
+        <> "; let c=0000032768; let p=a*c; let q=b*c; return " <> result <> ";")
+    equal = fixture "0000065536" "0000065536"
+    source = equal "p+(q-1)"
+    alternate = equal "q+(p-1)"
+    extent i j start end = UIntExtent i j start end start end
+    failure site whole operator op lhs rhs result = RunnableClosedUIntError
+      (ClosedUIntOperation site whole operator op lhs rhs result (ClosedUIntResultOutOfRange 32 result))
+    negative =
+      [ (equal "(p+q)-1",failure "s5:rLG" (extent 36 39 114 117)
+           (extent 37 38 115 116) ClosedUIntAdd 2147483648 2147483648 4294967296)
+      , (equal "p+(q-0)",failure "s5:r" (extent 35 42 113 120)
+           (extent 36 37 114 115) ClosedUIntAdd 2147483648 2147483648 4294967296)
+      , (fixture "0000065536" "0000000000" "p+(q-1)",
+           failure "s5:rRG" (extent 38 41 116 119) (extent 39 40 117 118)
+             ClosedUIntSubtract 0 1 (-1))
+      , (fixture "0000131072" "0000000000" "p+(q-1)",
+           failure "s3:r" (extent 23 26 90 93) (extent 24 25 91 92)
+             ClosedUIntMultiply 131072 32768 4294967296) ]
+    rows swapped =
+      [ "define i32 @main() {","entry:"
+      , "  %n1b0 = add i32 0, 65536","  %n1b1 = add i32 0, 65536"
+      , "  %n1b2 = add i32 0, 32768"
+      , "  %n1b3 = mul i32 %n1b0, %n1b2","  %n1b4 = mul i32 %n1b1, %n1b2"
+      , "  %n1b5 = add i32 0, 1"
+      , "  %n1b6 = sub i32 " <> (if swapped then "%n1b3" else "%n1b4") <> ", %n1b5"
+      , "  %n1b7 = add i32 " <> (if swapped then "%n1b4" else "%n1b3") <> ", %n1b6"
+      , "  ret i32 %n1b7","}" ]
+    projectionRefusal = Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+    shapeRefusal = Left (RunnableClosedUIntError
+      (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+    check target =
+      case (compileRunnableForTarget target file source,compileRunnableForTarget target file alternate,
+            compileN1BForTarget target file source,compileN1BForTarget target file alternate) of
+        (Right one,Right two,Right oneSSA,Right twoSSA) ->
+          let artifact = runnableSystemsArtifact one
+              otherArtifact = runnableSystemsArtifact two
+              refuses (bad,err) =
+                compileRunnableForTarget target file bad == Left err
+                  && verifyRunnableSourceProjection file bad artifact == Left err
+                  && compileN1BForTarget target file bad == Left err
+                  && verifyN1BRaw target file bad (n1bRaw oneSSA) == Left err
+          in all (arithResult 4294967295) [one,two]
+            && systemsArtifactProgram artifact == systemsArtifactProgram otherArtifact
+            && verifyRunnableSourceProjection file source artifact == Right ()
+            && verifyRunnableSourceProjection file alternate otherArtifact == Right ()
+            && verifyRunnableSourceProjection file source otherArtifact == projectionRefusal
+            && verifyRunnableSourceProjection file alternate artifact == projectionRefusal
+            && drop 2 (Text.lines (n1bLLVMText oneSSA)) == rows False
+            && drop 2 (Text.lines (n1bLLVMText twoSSA)) == rows True
+            && verifyN1BRaw target file source (n1bRaw oneSSA) == Right oneSSA
+            && verifyN1BRaw target file alternate (n1bRaw twoSSA) == Right twoSSA
+            && all refuses negative
+            && case (n1bRaw oneSSA,n1bRaw twoSSA) of
+              (N1BRaw tag graph llvm bytes [src,g,m,t],
+               N1BRaw otherTag otherGraph otherLLVM otherText [otherSrc,otherG,otherM,otherT]) ->
+                tag == otherTag && src /= otherSrc && graph /= otherGraph
+                  && verifyN1BRaw target file source
+                       (N1BRaw tag otherGraph otherLLVM otherText [src,otherG,otherM,otherT]) == shapeRefusal
+                  && verifyN1BRaw target file alternate
+                       (N1BRaw tag graph llvm bytes [otherSrc,g,m,t]) == shapeRefusal
               _ -> False
         _ -> False
