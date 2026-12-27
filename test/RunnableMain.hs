@@ -109,6 +109,7 @@ main = do
     , test "closed U32 retains shared intermediate fan-out and checks both branches before reconvergence" closedSharedIntermediateFanout
     , test "closed U32 preserves independent checked declaration order even when only one result is returned" closedIndependentDeclarationOrder
     , test "closed U32 joins computed aliases at the maximum after checked cancellation" closedComputedAliasCancellation
+    , test "closed U32 first refusal distinguishes an overflowing operation from a literal in the other operand" closedCompetingLiteralOperation
     , test "closed U32 multiplication admits the exact last quotient and refuses the next before repair" closedProductQuotientBoundary
     , test "closed U32 rejects equal-result arithmetic operator substitution in all evidence layers" closedEqualResultOperatorReplay
     , test "closed U32 admits exact additive complements and refuses one-step repaired range failures" closedAdditiveThresholds
@@ -4430,5 +4431,85 @@ closedComputedAliasCancellation = all check supportedCompilerTargets
                        (N1BRaw tag otherGraph otherLLVM otherBytes [src,otherG,otherM,otherT]) == ssaRefusal
                   && verifyN1BRaw target file variant
                        (N1BRaw otherTag graph llvm bytes [otherSrc,g,m,t]) == ssaRefusal
+              _ -> False
+        _ -> False
+
+
+-- A zero product will not excuse either child. One child checks an
+-- addition and the other checks a literal before subtraction. Independent
+-- repairs reveal the other refusal; reversing the groups reverses which
+-- one is reached first. Equal-valued distinct roots are not interchangeable
+-- in the successful source projection or ordered SSA evidence.
+closedCompetingLiteralOperation :: Bool
+closedCompetingLiteralOperation = all check supportedCompilerTargets
+  where
+    file = "closed-competing-literal-operation.phil"
+    fixture subFirst swapped addBad literalBad = arithSource
+      ("let a=4294967295; let b=4294967295; return " <> first <> "*" <> second <> ";")
+      where
+        (addRoot,subRoot) = if swapped then ("b","a") else ("a","b")
+        addition = "(" <> addRoot <> "+" <> (if addBad then "0000000001" else "0000000000") <> ")"
+        subtraction = "(" <> subRoot <> "-" <> (if literalBad then "4294967296" else "4294967295") <> ")"
+        (first,second) = if subFirst then (subtraction,addition) else (addition,subtraction)
+    source subFirst swapped = fixture subFirst swapped False False
+    extent i j start end = UIntExtent i j start end start end
+    operation subFirst = RunnableClosedUIntError
+      (ClosedUIntOperation (if subFirst then "s2:rRG" else "s2:rLG")
+        (if subFirst then extent 23 26 89 101 else extent 17 20 74 86)
+        (if subFirst then extent 24 25 90 91 else extent 18 19 75 76)
+        ClosedUIntAdd 4294967295 1 4294967296 (ClosedUIntResultOutOfRange 32 4294967296))
+    literal subFirst = RunnableClosedUIntError
+      (ClosedUIntLiteral (if subFirst then "s2:rLGR" else "s2:rRGR")
+        (if subFirst then extent 19 20 76 86 else extent 25 26 91 101)
+        "4294967296" (ClosedUIntLiteralOutOfRange 32 4294967296))
+    expected subFirst addBad literalBad
+      | literalBad && (subFirst || not addBad) = literal subFirst
+      | otherwise = operation subFirst
+    rows subFirst swapped =
+      let (addReg,subReg) = if swapped then ("%n1b1","%n1b0") else ("%n1b0","%n1b1")
+          (firstLiteral,firstOp,firstRoot,secondLiteral,secondOp,secondRoot) =
+            if subFirst then ("4294967295","sub",subReg,"0","add",addReg)
+                        else ("0","add",addReg,"4294967295","sub",subReg)
+      in [ "define i32 @main() {", "entry:"
+         , "  %n1b0 = add i32 0, 4294967295", "  %n1b1 = add i32 0, 4294967295"
+         , "  %n1b2 = add i32 0, " <> firstLiteral
+         , "  %n1b3 = " <> firstOp <> " i32 " <> firstRoot <> ", %n1b2"
+         , "  %n1b4 = add i32 0, " <> secondLiteral
+         , "  %n1b5 = " <> secondOp <> " i32 " <> secondRoot <> ", %n1b4"
+         , "  %n1b6 = mul i32 %n1b3, %n1b5", "  ret i32 %n1b6", "}" ]
+    projectionRefusal = Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+    ssaRefusal = Left (RunnableClosedUIntError
+      (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+    check target = all (exercise target) [(subFirst,swapped) | subFirst <- [False,True], swapped <- [False,True]]
+    exercise target (subFirst,swapped) =
+      let good = source subFirst swapped
+          other = source subFirst (not swapped)
+      in case (compileRunnableForTarget target file good,compileN1BForTarget target file good,
+               compileRunnableForTarget target file other,compileN1BForTarget target file other) of
+        (Right one,Right oneSSA,Right two,Right twoSSA) ->
+          let original = runnableSystemsArtifact one
+              alternate = runnableSystemsArtifact two
+              refuses (addBad,literalBad) =
+                let bad = fixture subFirst swapped addBad literalBad
+                    err = expected subFirst addBad literalBad
+                in compileRunnableForTarget target file bad == Left err
+                  && verifyRunnableSourceProjection file bad original == Left err
+                  && compileN1BForTarget target file bad == Left err
+                  && verifyN1BRaw target file bad (n1bRaw oneSSA) == Left err
+          in arithResult 0 one && arithResult 0 two
+            && systemsArtifactProgram original == systemsArtifactProgram alternate
+            && verifyRunnableSourceProjection file good original == Right ()
+            && verifyRunnableSourceProjection file other alternate == Right ()
+            && verifyRunnableSourceProjection file good alternate == projectionRefusal
+            && drop 2 (Text.lines (n1bLLVMText oneSSA)) == rows subFirst swapped
+            && verifyN1BRaw target file good (n1bRaw oneSSA) == Right oneSSA
+            && verifyN1BRaw target file other (n1bRaw twoSSA) == Right twoSSA
+            && all refuses [(True,True),(True,False),(False,True)]
+            && case (n1bRaw oneSSA,n1bRaw twoSSA) of
+              (N1BRaw tag graph _ _ [src,_,_,_],
+               N1BRaw otherTag otherGraph otherLLVM otherText [otherSrc,g,m,t]) ->
+                tag == otherTag && src /= otherSrc && graph /= otherGraph
+                  && verifyN1BRaw target file good
+                       (N1BRaw tag otherGraph otherLLVM otherText [src,g,m,t]) == ssaRefusal
               _ -> False
         _ -> False
