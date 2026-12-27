@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""MHB ATC: fail-closed single-slot admission planning from a GitHub snapshot.
+"""MHB ATC. One ordinary slot and one conditional overflow slot.
 
-The planner is pure and grants no authorization. The trusted GitHub Actions
+Only the trusted workflow supplies a read port for overflow checks. The trusted GitHub Actions
 caller must revalidate the live branch head immediately before creating a PR.
 """
 from __future__ import annotations
@@ -115,8 +115,8 @@ def branch_history(issues: list) -> dict[str, list]:
     return history
 
 
-def plan(issues: list, prs: list, inventory: dict) -> dict:
-    """Do not admit until *all* MHB-managed in-flight PRs are cleared."""
+def plan(issues: list, prs: list, inventory: dict, *, overflow_read=None, now=None) -> dict:
+    """A single, fully reconciled primary may permit one distinct overflow."""
     if not isinstance(issues, list) or not isinstance(prs, list):
         raise ValueError("incomplete API snapshot")
     if (not isinstance(inventory, dict) or
@@ -191,17 +191,40 @@ def plan(issues: list, prs: list, inventory: dict) -> dict:
 
     # An admitting/admitted issue may be awaiting recovery. Fail closed
     # rather than declaring the slot free simply because the PR disappeared.
-    if active_prs or admitted_issues or inventory['active_refs']:
+    extra = {}
+    if (overflow_read is not None and len(candidates) == 1
+            and len(active_prs) == len(admitted_issues) == len(inventory["active_refs"]) == 1):
+        import subprocess
+        import mhb_atc_overflow as overflow
+        _, number, other = candidates[0]
+        if other["branch"].split("/")[3].startswith("r18-"):
+            a = next(i for i in issues if i["number"] == admitted_issues[0])
+            b = next(i for i in issues if i["number"] == number)
+            primary = next(i for i in prs if i["number"] == active_prs[0])
+            if (inventory["active_refs"][0]["issue"] == a["number"]
+                    and ACTIVE_LABEL in names(a) and all(i["user"].get("id") == 41898282 for i in (a, b))):
+                try:
+                    extra["overflow"] = overflow.check(machine_record(a), primary, other, number,
+                                                        inventory, overflow_read, now or overflow.clock)
+                except (ValueError, KeyError, TypeError, OSError, AttributeError,
+                        IndexError, subprocess.SubprocessError):
+                    return {"decision": "hold", "reason": "overflow evidence failed validation"}
+    if not extra and (active_prs or admitted_issues or inventory['active_refs']):
         return {"decision": "hold", "reason": "active or unreconciled admissions",
                 "open_staged_prs": sorted(active_prs),
                 "unreconciled_issue_ids": sorted(admitted_issues),
                 "protected_active_refs": inventory["active_refs"]}
+    # An overflow candidate can never silently take the ordinary path.
+    if not extra and candidates:
+        candidates = [c for c in candidates if not c[2]["branch"].split("/")[3].startswith("r18-")]
+        if not candidates:
+            return {"decision": "hold", "reason": "unmatched overflow requires reconciliation"}
     if not candidates:
         return {"decision": "hold", "reason": "no staged candidates"}
     _, number, record = min(candidates, key=lambda v: (v[0], v[1]))
     return {"decision": "would-admit", "candidate_issue": number,
             "lane": record["lane"], "branch": record["branch"],
-            "head_sha": record["head_sha"], "capacity": 1,
+            "head_sha": record["head_sha"], "capacity": 2 if extra else 1, **extra,
             "summary": record.get("summary"),
             "warning": "revalidate branch head and PR state before writing; no merge authority"}
 
@@ -234,7 +257,8 @@ def main() -> int:
         prs = json.load(f)
     with open(args.inventory, encoding="utf-8") as f:
         inventory = json.load(f)
-    print(json.dumps(plan(issues, prs, inventory), sort_keys=True))
+    import mhb_atc_overflow
+    print(json.dumps(plan(issues, prs, inventory, overflow_read=mhb_atc_overflow.read), sort_keys=True))
     return 0
 
 
