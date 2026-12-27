@@ -108,6 +108,7 @@ main = do
     , test "closed U32 crosses checked operators through a bound intermediate" closedBoundIntermediateMatrix
     , test "closed U32 retains shared intermediate fan-out and checks both branches before reconvergence" closedSharedIntermediateFanout
     , test "closed U32 preserves independent checked declaration order even when only one result is returned" closedIndependentDeclarationOrder
+    , test "closed U32 joins computed aliases at the maximum after checked cancellation" closedComputedAliasCancellation
     , test "closed U32 multiplication admits the exact last quotient and refuses the next before repair" closedProductQuotientBoundary
     , test "closed U32 rejects equal-result arithmetic operator substitution in all evidence layers" closedEqualResultOperatorReplay
     , test "closed U32 admits exact additive complements and refuses one-step repaired range failures" closedAdditiveThresholds
@@ -4317,6 +4318,108 @@ closedIndependentDeclarationOrder = all check supportedCompilerTargets
               ssaRefusal = Left (RunnableClosedUIntError
                 (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
           in arithResult 4 changed
+            && verifyRunnableSourceProjection file carrier alternate == projectionRefusal
+            && verifyRunnableSourceProjection file variant original == projectionRefusal
+            && case (n1bRaw carrierSSA,n1bRaw changedSSA) of
+              (N1BRaw tag graph llvm bytes [src,g,m,t],
+               N1BRaw otherTag otherGraph otherLLVM otherBytes [otherSrc,otherG,otherM,otherT]) ->
+                tag == otherTag && src /= otherSrc && graph /= otherGraph && llvm /= otherLLVM
+                  && verifyN1BRaw target file carrier
+                       (N1BRaw tag otherGraph otherLLVM otherBytes [src,otherG,otherM,otherT]) == ssaRefusal
+                  && verifyN1BRaw target file variant
+                       (N1BRaw otherTag graph llvm bytes [otherSrc,g,m,t]) == ssaRefusal
+              _ -> False
+        _ -> False
+
+-- The independent add and multiply definitions may coincide, but an alias
+-- to either one is not an alias to the other. Consume that alias in a
+-- subtraction and then add the maximum: only an exact zero difference
+-- succeeds. Moving the computed values apart selects either the nested
+-- underflow or the outer overflow; the same-root controls still succeed.
+closedComputedAliasCancellation :: Bool
+closedComputedAliasCancellation = all check supportedCompilerTargets
+  where
+    file = "closed-computed-alias-cancellation.phil"
+    high = 4294967295 :: Integer
+    decimal = Text.pack . show
+    padded = Text.justifyRight 10 '0' . decimal
+    fixture x y aliasFrom other = arithSource
+      ("let x=" <> padded x <> "; let y=" <> padded y
+        <> "; let a=x+y; let b=y*x; let c=" <> aliasFrom
+        <> "; return (c-" <> other <> ")+4294967295;")
+    cases = [(x,y,aliasFrom,other) | (x,y) <- [(0,0),(2,2),(1,3),(3,3),
+                                             (high,0),(high-1,1),(65535,65537)],
+                                     aliasFrom <- ["a","b"], other <- ["a","b"]]
+    computed x y name = if name == "a" then x+y else x*y
+    failureAt site whole operator op lhs rhs result = RunnableClosedUIntError
+      (ClosedUIntOperation site whole operator op lhs rhs result
+        (ClosedUIntResultOutOfRange 32 result))
+    expected x y aliasFrom other
+      | difference < 0 = Left (failureAt "s5:rLG" (UIntExtent 36 39 105 108 105 108)
+          (UIntExtent 37 38 106 107 106 107) ClosedUIntSubtract lhs rhs difference)
+      | difference > 0 = Left (failureAt "s5:r" (UIntExtent 35 42 104 120 104 120)
+          (UIntExtent 40 41 109 110 109 110) ClosedUIntAdd difference high (difference+high))
+      | otherwise = Right high
+      where
+        lhs = computed x y aliasFrom
+        rhs = computed x y other
+        difference = lhs-rhs
+    register name = if name == "a" then "%n1b2" else "%n1b3"
+    instructions x y aliasFrom other =
+      [ "define i32 @main() {", "entry:"
+      , "  %n1b0 = add i32 0, " <> decimal x
+      , "  %n1b1 = add i32 0, " <> decimal y
+      , "  %n1b2 = add i32 %n1b0, %n1b1"
+      , "  %n1b3 = mul i32 %n1b1, %n1b0"
+      , "  %n1b4 = sub i32 " <> register aliasFrom <> ", " <> register other
+      , "  %n1b5 = add i32 0, 4294967295"
+      , "  %n1b6 = add i32 %n1b4, %n1b5"
+      , "  ret i32 %n1b6", "}" ]
+    definition name value = OpScalarLiteral (ValueId ("source.value." <> name))
+                              (ScalarUIntLiteral 32 value)
+    exactDefinitions x y artifact =
+      case mainFunction artifact of
+        Just function -> case Map.lookup (systemsFunctionEntry function) (systemsFunctionBlocks function) of
+          Just block -> take 4 (systemsBlockOps block) ==
+            [definition "x" x,definition "y" y,definition "a" (x+y),definition "b" (x*y)]
+            && Map.notMember (ValueId "source.value.c") (systemsFunctionValues function)
+          Nothing -> False
+        Nothing -> False
+    carrier = fixture 2 2 "a" "b"
+    check target = case (compileRunnableForTarget target file carrier,
+                         compileN1BForTarget target file carrier) of
+      (Right carrierRunnable,Right carrierSSA) ->
+        all (exercise target carrierRunnable carrierSSA) cases
+        && all (refusesReplay target carrierRunnable carrierSSA)
+             [fixture 2 2 "b" "a",fixture 2 2 "a" "a",fixture 2 2 "b" "b"]
+      _ -> False
+    exercise target carrierRunnable carrierSSA (x,y,aliasFrom,other) =
+      let source = fixture x y aliasFrom other
+      in case expected x y aliasFrom other of
+        Left err ->
+          compileRunnableForTarget target file source == Left err
+          && verifyRunnableSourceProjection file source (runnableSystemsArtifact carrierRunnable) == Left err
+          && compileN1BForTarget target file source == Left err
+          && verifyN1BRaw target file source (n1bRaw carrierSSA) == Left err
+        Right value -> case (compileRunnableForTarget target file source,
+                             compileN1BForTarget target file source) of
+          (Right checked,Right checkedSSA) ->
+            arithResult value checked
+            && exactDefinitions x y (runnableSystemsArtifact checked)
+            && verifyRunnableSourceProjection file source (runnableSystemsArtifact checked) == Right ()
+            && drop 2 (Text.lines (n1bLLVMText checkedSSA)) == instructions x y aliasFrom other
+            && verifyN1BRaw target file source (n1bRaw checkedSSA) == Right checkedSSA
+          _ -> False
+    refusesReplay target carrierRunnable carrierSSA variant =
+      case (compileRunnableForTarget target file variant,compileN1BForTarget target file variant) of
+        (Right changed,Right changedSSA) ->
+          let original = runnableSystemsArtifact carrierRunnable
+              alternate = runnableSystemsArtifact changed
+              projectionRefusal = Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+              ssaRefusal = Left (RunnableClosedUIntError
+                (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+          in arithResult high changed
+            && systemsArtifactProgram original == systemsArtifactProgram alternate
             && verifyRunnableSourceProjection file carrier alternate == projectionRefusal
             && verifyRunnableSourceProjection file variant original == projectionRefusal
             && case (n1bRaw carrierSSA,n1bRaw changedSSA) of
