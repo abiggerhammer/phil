@@ -110,6 +110,7 @@ main = do
     , test "closed U32 preserves independent checked declaration order even when only one result is returned" closedIndependentDeclarationOrder
     , test "closed U32 joins computed aliases at the maximum after checked cancellation" closedComputedAliasCancellation
     , test "closed U32 first refusal distinguishes an overflowing operation from a literal in the other operand" closedCompetingLiteralOperation
+    , test "closed U32 decimal admission never truncates at 64 or 128 bits" closedWideDecimalLiteral
     , test "closed U32 multiplication admits the exact last quotient and refuses the next before repair" closedProductQuotientBoundary
     , test "closed U32 rejects equal-result arithmetic operator substitution in all evidence layers" closedEqualResultOperatorReplay
     , test "closed U32 admits exact additive complements and refuses one-step repaired range failures" closedAdditiveThresholds
@@ -4513,3 +4514,70 @@ closedCompetingLiteralOperation = all check supportedCompilerTargets
                        (N1BRaw tag otherGraph otherLLVM otherText [src,g,m,t]) == ssaRefusal
               _ -> False
         _ -> False
+
+-- Decimal admission must be mathematical even beyond the machine word.
+-- The rejected values below have low 64/128 bits equal to a legal zero
+-- or U32 maximum. They cannot be truncated into a useful zero product or
+-- an equally valued binding. Forty-character padding keeps exact sites
+-- fixed across the accepted and rejected inputs.
+closedWideDecimalLiteral :: Bool
+closedWideDecimalLiteral = all check supportedCompilerTargets
+  where
+    file = "closed-wide-decimal-literal.phil"
+    high = 4294967295 :: Integer
+    padded = Text.justifyRight 40 '0' . Text.pack . show
+    fixture a b multiple swapped = arithSource
+      ("let a=" <> padded a <> "; let b=" <> padded b <> "; return ("
+        <> (if swapped then "b-a" else "a-b") <> ")*" <> padded multiple <> ";")
+    good = fixture high high high False
+    wide = [18446744073709551616,18446744078004518911,
+            340282366920938463463374607431768211456,
+            340282366920938463463374607436063178751]
+    extent i j start end = UIntExtent i j start end start end
+    literal site location value = RunnableClosedUIntError
+      (ClosedUIntLiteral site location (padded value) (ClosedUIntLiteralOutOfRange 32 value))
+    rejected value =
+      [ (fixture value high high False,literal "s0:r" (extent 8 9 36 76) value)
+      , (fixture high value high False,literal "s1:r" (extent 13 14 84 124) value)
+      , (fixture high high value False,literal "s2:rR" (extent 22 23 139 179) value)
+      , (fixture high high value True,literal "s2:rR" (extent 22 23 139 179) value) ]
+    instructions multiple swapped =
+      [ "define i32 @main() {", "entry:"
+      , "  %n1b0 = add i32 0, 4294967295", "  %n1b1 = add i32 0, 4294967295"
+      , "  %n1b2 = sub i32 " <> (if swapped then "%n1b1, %n1b0" else "%n1b0, %n1b1")
+      , "  %n1b3 = add i32 0, " <> Text.pack (show multiple)
+      , "  %n1b4 = mul i32 %n1b2, %n1b3", "  ret i32 %n1b4", "}" ]
+    check target = case (compileRunnableForTarget target file good,compileN1BForTarget target file good) of
+      (Right carrier,Right carrierSSA) ->
+        let artifact = runnableSystemsArtifact carrier
+            rejects (source,err) =
+              compileRunnableForTarget target file source == Left err
+              && verifyRunnableSourceProjection file source artifact == Left err
+              && compileN1BForTarget target file source == Left err
+              && verifyN1BRaw target file source (n1bRaw carrierSSA) == Left err
+            accepts multiple swapped =
+              let source = fixture high high multiple swapped
+              in case (compileRunnableForTarget target file source,compileN1BForTarget target file source) of
+                (Right result,Right ssa) -> arithResult 0 result
+                  && verifyRunnableSourceProjection file source (runnableSystemsArtifact result) == Right ()
+                  && drop 2 (Text.lines (n1bLLVMText ssa)) == instructions multiple swapped
+                  && verifyN1BRaw target file source (n1bRaw ssa) == Right ssa
+                _ -> False
+            alternateSource = fixture high high high True
+            refusesRebound = case (compileRunnableForTarget target file alternateSource,compileN1BForTarget target file alternateSource) of
+              (Right alternate,Right alternateSSA) ->
+                let other = runnableSystemsArtifact alternate
+                in systemsArtifactProgram artifact == systemsArtifactProgram other
+                  && verifyRunnableSourceProjection file good other ==
+                       Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+                  && case (n1bRaw carrierSSA,n1bRaw alternateSSA) of
+                    (N1BRaw tag graph _ _ [src,_,_,_],N1BRaw otherTag otherGraph llvm bytes [otherSrc,g,m,t]) ->
+                      tag == otherTag && src /= otherSrc && graph /= otherGraph
+                        && verifyN1BRaw target file good (N1BRaw tag otherGraph llvm bytes [src,g,m,t]) ==
+                          Left (RunnableClosedUIntError
+                            (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+                    _ -> False
+              _ -> False
+        in all (uncurry accepts) [(multiple,swappedOrder) | multiple <- [0,high], swappedOrder <- [False,True]]
+          && all rejects (concatMap rejected wide) && refusesRebound
+      _ -> False
