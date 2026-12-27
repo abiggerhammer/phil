@@ -4362,3 +4362,165 @@ Print Assumptions p8_h9_normalize_filled_fields.
 Print Assumptions p8_h9_normalize_filled_representative.
 Print Assumptions p8_h9_filled_record_compares_non_ascii_prefix_after_ties.
 Print Assumptions p8_h9_filled_unordered_collision_survives_subtree_normalization.
+
+Section P8H9SubtreeCancellation.
+
+(* Successful normalization may move members and entries. Cancel the
+   normalized siblings in the permutation before recursing into the hole. *)
+Fixpoint p8_h9_normalize_filled_form_cancel
+    (ctx : p8_h9_form_context) {struct ctx} :
+  forall x y result,
+    p8_h9_normalize_form (p8_h9_fill_form ctx x) = Some result ->
+    p8_h9_normalize_form (p8_h9_fill_form ctx y) = Some result ->
+    exists subtree,
+      p8_h9_normalize_form x = Some subtree /\
+      p8_h9_normalize_form y = Some subtree
+with p8_h9_normalize_filled_members_cancel
+    (ctx : p8_h9_member_context) {struct ctx} :
+  forall x y left right,
+    p8_h9_normalize_children (p8_h9_fill_members ctx x) = Some left ->
+    p8_h9_normalize_children (p8_h9_fill_members ctx y) = Some right ->
+    Permutation (p8_h9_normalizer_members left) (p8_h9_normalizer_members right) ->
+    exists subtree,
+      p8_h9_normalize_form x = Some subtree /\
+      p8_h9_normalize_form y = Some subtree
+with p8_h9_normalize_filled_fields_cancel
+    (ctx : p8_h9_field_context) {struct ctx} :
+  forall x y left right,
+    p8_h9_normalize_values (p8_h9_fill_fields ctx x) = Some left ->
+    p8_h9_normalize_values (p8_h9_fill_fields ctx y) = Some right ->
+    Permutation (p8_h9_normalizer_fields left) (p8_h9_normalizer_fields right) ->
+    exists subtree,
+      p8_h9_normalize_form x = Some subtree /\
+      p8_h9_normalize_form y = Some subtree.
+Proof.
+  - destruct ctx as [|members|members|fields]; intros x y result Left Right;
+      cbn in Left, Right.
+    + now exists result.
+    + destruct (p8_h9_normalize_children (p8_h9_fill_members members x))
+        as [children|] eqn:Children; [|discriminate].
+      destruct (p8_h9_normalize_children (p8_h9_fill_members members y))
+        as [other|] eqn:Other; [|discriminate].
+      injection Left as <-. injection Right as <-.
+      eapply (p8_h9_normalize_filled_members_cancel members);
+        [exact Children|exact Other|reflexivity].
+    + destruct (p8_h9_normalize_children (p8_h9_fill_members members x))
+        as [children|] eqn:Children; [|discriminate].
+      destruct (p8_h9_normalize_children (p8_h9_fill_members members y))
+        as [other|] eqn:Other; [|discriminate].
+      destruct (p8_h9_normalize_members_order children)
+        as [sorted|] eqn:Sort; [|discriminate].
+      destruct (p8_h9_normalize_members_order other)
+        as [sorted'|] eqn:Sort'; [|discriminate].
+      injection Left as <-. injection Right as <-.
+      eapply (p8_h9_normalize_filled_members_cancel members);
+        [exact Children|exact Other|].
+      eapply Permutation_trans.
+      * exact (p8_h9_normalize_members_order_rearranges _ _ Sort).
+      * apply Permutation_sym. exact (p8_h9_normalize_members_order_rearranges _ _ Sort').
+    + destruct (p8_h9_normalize_values (p8_h9_fill_fields fields x))
+        as [entries|] eqn:Entries; [|discriminate].
+      destruct (p8_h9_normalize_values (p8_h9_fill_fields fields y))
+        as [other|] eqn:Other; [|discriminate].
+      destruct (p8_h9_normalize_fields_order entries)
+        as [sorted|] eqn:Sort; [|discriminate].
+      destruct (p8_h9_normalize_fields_order other)
+        as [sorted'|] eqn:Sort'; [|discriminate].
+      injection Left as <-. injection Right as <-.
+      eapply (p8_h9_normalize_filled_fields_cancel fields);
+        [exact Entries|exact Other|].
+      eapply Permutation_trans.
+      * exact (p8_h9_normalize_fields_order_rearranges _ _ Sort).
+      * apply Permutation_sym. exact (p8_h9_normalize_fields_order_rearranges _ _ Sort').
+  - destruct ctx as [here tail|head rest]; intros x y left right Left Right Perm;
+      cbn in Left, Right.
+    + destruct (p8_h9_normalize_form (p8_h9_fill_form here x))
+        as [first|] eqn:First; [|discriminate].
+      destruct (p8_h9_normalize_form (p8_h9_fill_form here y))
+        as [second|] eqn:Second; [|discriminate].
+      destruct (p8_h9_normalize_children tail) as [suffix|]; [|discriminate].
+      injection Left as <-. injection Right as <-. cbn in Perm.
+      change (Permutation ([first] ++ p8_h9_normalizer_members suffix)
+        ([second] ++ p8_h9_normalizer_members suffix)) in Perm.
+      apply Permutation_app_inv_r in Perm.
+      apply Permutation_length_1 in Perm. subst second.
+      eapply (p8_h9_normalize_filled_form_cancel here); eassumption.
+    + destruct (p8_h9_normalize_form head) as [first|]; [|discriminate].
+      destruct (p8_h9_normalize_children (p8_h9_fill_members rest x))
+        as [suffix|] eqn:Suffix; [|discriminate].
+      destruct (p8_h9_normalize_children (p8_h9_fill_members rest y))
+        as [other|] eqn:Other; [|discriminate].
+      injection Left as <-. injection Right as <-. cbn in Perm.
+      apply Permutation_cons_inv in Perm.
+      eapply (p8_h9_normalize_filled_members_cancel rest); eassumption.
+  - destruct ctx as [key here tail|key head rest];
+      intros x y left right Left Right Perm; cbn in Left, Right;
+      destruct (p8_d2_text_valid key); [|discriminate| |discriminate].
+    + destruct (p8_h9_normalize_form (p8_h9_fill_form here x))
+        as [first|] eqn:First; [|discriminate].
+      destruct (p8_h9_normalize_form (p8_h9_fill_form here y))
+        as [second|] eqn:Second; [|discriminate].
+      destruct (p8_h9_normalize_values tail) as [suffix|]; [|discriminate].
+      injection Left as <-. injection Right as <-. cbn in Perm.
+      change (Permutation ([(key, first)] ++ p8_h9_normalizer_fields suffix)
+        ([(key, second)] ++ p8_h9_normalizer_fields suffix)) in Perm.
+      apply Permutation_app_inv_r in Perm.
+      apply Permutation_length_1 in Perm. injection Perm as <-.
+      eapply (p8_h9_normalize_filled_form_cancel here); eassumption.
+    + destruct (p8_h9_normalize_form head) as [first|]; [|discriminate].
+      destruct (p8_h9_normalize_values (p8_h9_fill_fields rest x))
+        as [suffix|] eqn:Suffix; [|discriminate].
+      destruct (p8_h9_normalize_values (p8_h9_fill_fields rest y))
+        as [other|] eqn:Other; [|discriminate].
+      injection Left as <-. injection Right as <-. cbn in Perm.
+      apply Permutation_cons_inv in Perm.
+      eapply (p8_h9_normalize_filled_fields_cancel rest); eassumption.
+Qed.
+
+(* For a successful fill, replacing the subtree keeps the result exactly
+   when the replacement has the same normal form at the hole. *)
+Theorem p8_h9_normalize_filled_result_iff : forall ctx x y result,
+  p8_h9_normalize_form (p8_h9_fill_form ctx x) = Some result ->
+  (p8_h9_normalize_form (p8_h9_fill_form ctx y) = Some result <->
+   exists subtree,
+     p8_h9_normalize_form x = Some subtree /\
+     p8_h9_normalize_form y = Some subtree).
+Proof.
+  intros ctx x y result Left. split.
+  - now apply p8_h9_normalize_filled_form_cancel.
+  - intros [subtree [X Y]].
+    rewrite <- (p8_h9_normalize_filled_form ctx x y (eq_trans X (eq_sym Y))).
+    exact Left.
+Qed.
+
+Example p8_h9_normalize_filled_nested_sort_retains_subtree_identity :
+  let a := P8D2Atom [195; 169] in
+  let b := P8D2Atom [195; 169; 0] in
+  let ctx :=
+    P8H9RecordAt (P8H9FieldHere [195; 169; 0]
+      (P8H9UnorderedAt (P8H9MemberAfter b (P8H9MemberHere P8H9Hole P8D2Nil)))
+      (P8D2FieldCons [195; 169] b P8D2FieldNil)) in
+  let result := P8D2Record (P8D2FieldCons [195; 169] b
+    (P8D2FieldCons [195; 169; 0]
+      (P8D2Unordered (P8D2Cons a (P8D2Cons b P8D2Nil))) P8D2FieldNil)) in
+  p8_h9_normalize_form (p8_h9_fill_form ctx a) = Some result /\
+  (forall replacement,
+    p8_h9_normalize_form (p8_h9_fill_form ctx replacement) = Some result ->
+    p8_h9_normalize_form replacement = Some a) /\
+  p8_h9_normalize_form (p8_h9_fill_form ctx b) = None.
+Proof.
+  cbn zeta. split; [reflexivity|]. split; [|reflexivity].
+  intros replacement Filled.
+  destruct (p8_h9_normalize_filled_form_cancel _ replacement
+    (P8D2Atom [195; 169]) _ Filled ltac:(reflexivity))
+    as [subtree [Replaced Original]].
+  cbn in Original. now injection Original as <-.
+Qed.
+
+End P8H9SubtreeCancellation.
+
+Print Assumptions p8_h9_normalize_filled_form_cancel.
+Print Assumptions p8_h9_normalize_filled_members_cancel.
+Print Assumptions p8_h9_normalize_filled_fields_cancel.
+Print Assumptions p8_h9_normalize_filled_result_iff.
+Print Assumptions p8_h9_normalize_filled_nested_sort_retains_subtree_identity.
