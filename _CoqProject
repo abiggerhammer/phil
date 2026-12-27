@@ -76,3 +76,4 @@ proof/Phil/Surface/ClosedU32AliasTrace.v
 proof/Phil/Surface/ClosedU32ReadValues.v
 proof/Phil/Surface/ClosedU32SiteTransport.v
 proof/Phil/Surface/ClosedU32RefusedOperands.v
+proof/Phil/Surface/ClosedU32OperandSlice.v
