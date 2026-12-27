@@ -8,6 +8,7 @@ on:
     paths:
       - 'scripts/fsem_claim.py'
       - 'scripts/test_fsem_claim.py'
+      - 'scripts/ci/test_fsem_guard.py'
       - '.github/workflows/fsem-claim-guard.yml'
 
 permissions:
@@ -25,6 +26,8 @@ jobs:
           set -euo pipefail
           python3 -m py_compile scripts/fsem_claim.py scripts/test_fsem_claim.py
           python3 scripts/test_fsem_claim.py
+      - name: Exercise label routing with offline GitHub responses
+        run: python3 scripts/ci/test_fsem_guard.py
 
   exact-claim-before-pr:
     runs-on: ubuntu-latest
@@ -48,20 +51,27 @@ jobs:
             exit 0
           fi
 
-          is_fsem=false
-          if [[ "$PR_BRANCH" == formal-semantics/* ]]; then
-            is_fsem=true
-          elif gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER" --jq '.labels[].name' \
-            | grep -Fxq 'lane: formal-semantics'; then
-            is_fsem=true
-          fi
-
-          # The repository ruleset requires this named check for every PR.
-          # Non-FSEM PRs must therefore emit a successful check context rather
-          # than omitting the job entirely.
-          if [[ "$is_fsem" != "true" ]]; then
-            echo "Non-FSEM PR; exact formal-semantics claim is not required."
-            exit 0
+          # A branch prefix suffices to require verification. Otherwise require
+          # one successful lookup and validate every label before classifying.
+          if [[ "$PR_BRANCH" != formal-semantics/* ]]; then
+            issue="$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER")"
+            route="$(jq -ers --argjson pr "$PR_NUMBER" '
+              if length != 1 or .[0].number != $pr or
+                 (.[0].labels | type) != "array" or
+                 any(.[0].labels[]; (.name | type) != "string" or (.name | length) == 0)
+              then error("Invalid PR label response")
+              elif any(.[0].labels[]; .name == "lane: formal-semantics")
+              then "verify"
+              else "unrelated"
+              end
+            ' <<< "$issue")"
+            case "$route" in
+              unrelated)
+                echo "Non-FSEM PR; exact formal-semantics claim is not required."
+                exit 0 ;;
+              verify) ;;
+              *) echo "Invalid FSEM routing result" >&2; exit 1 ;;
+            esac
           fi
 
           # Exact-number exceptions only: historical #1627 and bootstrap #1629.
