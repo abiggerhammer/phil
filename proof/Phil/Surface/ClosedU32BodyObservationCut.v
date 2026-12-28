@@ -88,11 +88,123 @@ Proof.
       inversion Hcut; subst; simpl; eauto.
 Qed.
 
-(* The whole body's first pending row is exactly the refused operation.
-   The completed rows include all earlier binds and the ordered successful
-   children at the boundary, even when a later operation would restore
-   range. A failing let has no completed bind row. *)
-Theorem u32_body_operation_observation_cut decls terminal q op a b z :
+(* Rows after the boundary expression. A rejected let still has its
+   syntactic bind row, followed by all later declarations and the return. *)
+Definition u32AfterBoundaryRows index suffix terminal : list U32BodyObservation :=
+  match suffix with
+  | [] => []
+  | decl :: rest =>
+      inr (index, traversalTokenStart decl) ::
+      u32DeclarationRows (S index) rest ++
+      u32ExpressionRows (S index + List.length rest) terminal
+  end.
+
+Local Lemma u32_inventory_at_boundary decls terminal offset :
+  (offset <= List.length decls)%nat ->
+  u32DeclarationRows 0 decls ++ u32ExpressionRows (List.length decls) terminal =
+    u32DeclarationRows 0 (firstn offset decls) ++
+    u32ExpressionRows offset (u32BoundaryExpression (skipn offset decls) terminal) ++
+    u32AfterBoundaryRows offset (skipn offset decls) terminal.
+Proof.
+  intro Hbound.
+  assert (Hlength : List.length (firstn offset decls) = offset).
+  { rewrite length_firstn. lia. }
+  pose proof (u32_declaration_rows_app 0 (firstn offset decls) (skipn offset decls)) as Hrows.
+  rewrite firstn_skipn, Hlength, Nat.add_0_l in Hrows.
+  pose proof (length_skipn offset decls) as Hsuffix.
+  rewrite Hrows, <- app_assoc.
+  destruct (skipn offset decls) as [|decl rest] eqn:Hrest; simpl in Hsuffix.
+  - cbn [u32BoundaryExpression u32AfterBoundaryRows u32DeclarationRows].
+    assert (offset = List.length decls) as -> by lia. now rewrite app_nil_r.
+  - cbn [u32BoundaryExpression u32AfterBoundaryRows u32DeclarationRows].
+    replace (S offset + List.length rest)%nat with (List.length decls) by lia.
+    now rewrite <- app_assoc.
+Qed.
+
+(* For every expression refusal, preserve the exact completed prefix and
+   the complete pending inventory. A literal has no observation row.
+   The cut still retains every pending read, operation and bind. *)
+Theorem u32_body_expression_observation_cut decls terminal error q :
+  traversalLower traversalEmpty 0 [] decls terminal = TraverseFailure error ->
+  u32RefusalSite error = Some q ->
+  exists offset reached prefix path local before after,
+    U32CheckedPrefix [] 0 (firstn offset decls) reached prefix /\
+    U32RefusalPath (traversalLookup reached) (traversalStatement offset)
+      (u32BoundaryExpression (skipn offset decls) terminal) path error /\
+    q = u32ExtendSite (traversalStatement offset) path /\
+    u32ReachedEvents (traversalLookup reached) (traversalStatement offset)
+      (u32BoundaryExpression (skipn offset decls) terminal) path = Some local /\
+    u32ObservationCut (u32BoundaryExpression (skipn offset decls) terminal) path =
+      Some (before, after) /\
+    u32DeclarationRows 0 decls ++ u32ExpressionRows (List.length decls) terminal =
+      flat_map u32BodyEventRow (prefix ++ local) ++
+      map (fun p => inl (u32ExtendSite (traversalStatement offset) p)) after ++
+      u32AfterBoundaryRows offset (skipn offset decls) terminal.
+Proof.
+  intros Hrefused Hsite.
+  destruct (u32_closed_refusal_maximal_checked_prefix _ _ _ Hrefused)
+    as (offset & reached & prefix & Hbound & Hprefix & Hstop & _).
+  assert (Hpath : exists path,
+    U32RefusalPath (traversalLookup reached) (traversalStatement offset)
+      (u32BoundaryExpression (skipn offset decls) terminal) path error).
+  { inversion Hstop; subst; simpl; eauto; discriminate. }
+  destruct Hpath as [path Hpath].
+  destruct (u32_reached_events_total _ _ _ _ _ Hpath) as [local Hlocal].
+  destruct (u32_refusal_observation_cut _ _ _ _ _ _ Hpath Hlocal)
+    as (before & after & Hcut & Hpartition & Hsites & _).
+  destruct (u32_refusal_path_exact_subtree _ _ _ _ _ Hpath) as (_ & _ & _ & Hq).
+  rewrite Hsite in Hq. injection Hq as Hq.
+  exists offset, reached, prefix, path, local, before, after.
+  split; [exact Hprefix|]. split; [exact Hpath|]. split; [exact Hq|].
+  split; [exact Hlocal|]. split; [exact Hcut|].
+  rewrite (u32_inventory_at_boundary _ _ _ Hbound), flat_map_app,
+    (u32_checked_prefix_rows _ _ _ _ _ Hprefix),
+    (u32_body_expression_rows _ _ _ Hsites).
+  unfold u32ExpressionRows. rewrite Hpartition, map_app.
+  now rewrite <- !app_assoc.
+Qed.
+
+(* A duplicate refuses before its RHS. The pending rows therefore start
+   with the entire RHS inventory, followed by the duplicate's own bind
+   row at its original token and every later row. *)
+Theorem u32_body_duplicate_observation_cut decls terminal name :
+  traversalLower traversalEmpty 0 [] decls terminal =
+    TraverseFailure (TraverseDuplicate name) ->
+  exists offset reached prefix duplicate rest prior,
+    U32CheckedPrefix [] 0 (firstn offset decls) reached prefix /\
+    skipn offset decls = duplicate :: rest /\
+    traversalName duplicate = name /\
+    traversalLookup reached name = Some prior /\
+    u32DeclarationRows 0 decls ++ u32ExpressionRows (List.length decls) terminal =
+      flat_map u32BodyEventRow prefix ++
+      u32ExpressionRows offset (traversalExpressionRhs duplicate) ++
+      u32AfterBoundaryRows offset (duplicate :: rest) terminal.
+Proof.
+  intro Hrefused.
+  destruct (u32_closed_refusal_maximal_checked_prefix _ _ _ Hrefused)
+    as (offset & reached & prefix & Hbound & Hprefix & Hstop & _).
+  assert (Hduplicate : exists duplicate rest prior,
+    skipn offset decls = duplicate :: rest /\
+    traversalName duplicate = name /\ traversalLookup reached name = Some prior).
+  { destruct (skipn offset decls) as [|decl tail]; inversion Hstop; subst;
+      try solve [match goal with
+      | Hpath : U32RefusalPath _ _ _ _ (TraverseDuplicate _) |- _ =>
+          destruct (u32_refusal_path_exact_subtree _ _ _ _ _ Hpath)
+            as (focus & _ & Hhere & _);
+          inversion Hhere
+      end].
+    exists decl, tail, prior. auto. }
+  destruct Hduplicate as (duplicate & rest & prior & Hsuffix & Hname & Hprior).
+  exists offset, reached, prefix, duplicate, rest, prior.
+  split; [exact Hprefix|]. split; [exact Hsuffix|].
+  split; [exact Hname|]. split; [exact Hprior|].
+  rewrite (u32_inventory_at_boundary _ _ _ Hbound),
+    (u32_checked_prefix_rows _ _ _ _ _ Hprefix), Hsuffix.
+  reflexivity.
+Qed.
+
+(* For an operation the pending inventory begins at that exact site. *)
+Corollary u32_body_operation_observation_cut decls terminal q op a b z :
   traversalLower traversalEmpty 0 [] decls terminal =
     TraverseFailure (TraverseOperationRange q op a b z) ->
   exists offset reached prefix path local pending,
@@ -106,17 +218,11 @@ Theorem u32_body_operation_observation_cut decls terminal q op a b z :
       flat_map u32BodyEventRow (prefix ++ local) ++ inl q :: pending.
 Proof.
   intro H.
-  destruct (u32_closed_refusal_maximal_checked_prefix _ _ _ H)
-    as (offset & reached & prefix & Hbound & Hprefix & Hstop & _).
-  pose proof (u32_boundary_operation_refusal _ _ _ _ _ _ _ _ _ Hstop) as Hfailed.
-  destruct (u32_refusal_path_complete _ _ _ _ Hfailed) as [path Hpath].
-  destruct (u32_reached_events_total _ _ _ _ _ Hpath) as [local Hlocal].
-  destruct (u32_refusal_observation_cut _ _ _ _ _ _ Hpath Hlocal)
-    as (before & after & Hcut & Hpartition & Hsites & _).
+  destruct (u32_body_expression_observation_cut _ _ _ _ H eq_refl)
+    as (offset & reached & prefix & path & local & before & after &
+      Hprefix & Hpath & Hq & Hlocal & Hcut & Hrows).
   destruct (u32_refusal_path_exact_subtree _ _ _ _ _ Hpath)
-    as (focus & Hfocus & Hhere & Hsite).
-  simpl in Hsite. injection Hsite as Hq.
-  change (q = u32ExtendSite (traversalStatement offset) path) in Hq.
+    as (focus & Hfocus & Hhere & _).
   assert (Hbinary : exists l r,
     u32AtPath (u32BoundaryExpression (skipn offset decls) terminal) path =
       Some (TraverseBinary op l r)).
@@ -124,31 +230,16 @@ Proof.
   destruct Hbinary as (l & r & Hbinary).
   destruct (u32_operation_cut_starts_at_failure _ _ _ _ _ _ _ Hbinary Hcut)
     as [late ->].
-  assert (Hlength : List.length (firstn offset decls) = offset).
-  { rewrite length_firstn. lia. }
-  pose proof (u32_declaration_rows_app 0 (firstn offset decls) (skipn offset decls)) as Hrows.
-  rewrite firstn_skipn, Hlength in Hrows. simpl Nat.add in Hrows.
-  assert (Hinventory : exists pending,
-      u32DeclarationRows 0 decls ++ u32ExpressionRows (List.length decls) terminal =
-        flat_map u32BodyEventRow (prefix ++ local) ++ inl q :: pending).
-  { rewrite flat_map_app, (u32_checked_prefix_rows _ _ _ _ _ Hprefix),
-      (u32_body_expression_rows _ _ _ Hsites), Hrows, <- !app_assoc.
-    destruct (skipn offset decls) as [|decl rest] eqn:Hsuffix;
-      simpl in Hpartition.
-    - assert (Hend : offset = List.length decls).
-      { pose proof (length_skipn offset decls) as Hlen.
-        rewrite Hsuffix in Hlen. simpl in Hlen. lia. }
-      unfold u32ExpressionRows. rewrite <- Hend, Hpartition, map_app.
-      cbn [map]. rewrite <- Hq. eexists. now rewrite <- app_assoc.
-    - cbn [u32DeclarationRows]. unfold u32ExpressionRows.
-      rewrite Hpartition, map_app, <- !app_assoc. cbn [map].
-      rewrite <- Hq. eexists. now rewrite <- app_assoc. }
-  destruct Hinventory as [pending Hinventory].
-  exists offset, reached, prefix, path, local, pending.
+  cbn [map] in Hrows. rewrite <- Hq in Hrows.
+  exists offset, reached, prefix, path, local,
+    (map (fun p => inl (u32ExtendSite (traversalStatement offset) p)) late ++
+     u32AfterBoundaryRows offset (skipn offset decls) terminal).
   split; [exact Hprefix|]. split; [exact Hpath|].
-  split; [exact Hlocal|exact Hinventory].
+  split; [exact Hlocal|exact Hrows].
 Qed.
 
+Print Assumptions u32_body_expression_observation_cut.
+Print Assumptions u32_body_duplicate_observation_cut.
 Print Assumptions u32_body_operation_observation_cut.
 
 (* A previous bind remains observable, but the overflowing let, the
@@ -172,4 +263,40 @@ Example u32_body_cut_in_return :
      inl (1%nat, [LeftOperand]); inl (1%nat, [])] /\
   traversalLower traversalEmpty 0 [] [u32BodyPrefix] terminal = TraverseFailure
     (TraverseOperationRange (1%nat, [LeftOperand]) TraverseAdd (2^32-1) 1 (2^32)).
+Proof. split; reflexivity. Qed.
+
+(* In the failed RHS, the checked read of a is observable. The
+   oversized literal itself contributes no row, so its enclosing
+   calculation is the first pending observation. *)
+Local Definition oversizedRhs :=
+  TraverseBinary TraverseSubtract (TraverseName "a"%string) (TraverseNumber (2^32)).
+
+Example u32_body_cut_at_literal :
+  traversalLower traversalEmpty 0 [] [u32BodyPrefix; traversalDecl "b"%string 11 oversizedRhs]
+    (TraverseNumber 0) = TraverseFailure
+      (TraverseLiteralRange (1%nat, [RightOperand]) (2^32)) /\
+  u32ObservationCut oversizedRhs [RightOperand] = Some ([[LeftOperand]], [[]]) /\
+  u32AfterBoundaryRows 1 [traversalDecl "b"%string 11 oversizedRhs] (TraverseNumber 0) =
+    [inr (1%nat, 11%nat)].
+Proof. repeat split; reflexivity. Qed.
+
+(* Unlike a literal, the refused read occupies the first pending row. *)
+Local Definition unboundReturn :=
+  TraverseBinary TraverseMultiply (TraverseName "missing"%string) (TraverseNumber 0).
+
+Example u32_body_cut_at_unbound_read :
+  traversalLower traversalEmpty 0 [] [u32BodyPrefix] unboundReturn =
+    TraverseFailure (TraverseUnbound (1%nat, [LeftOperand]) "missing"%string) /\
+  u32ObservationCut unboundReturn [LeftOperand] = Some ([], [[LeftOperand]; []]).
+Proof. split; reflexivity. Qed.
+
+(* The duplicate prevents both the failing RHS read and its bind. The
+   earlier bind and the duplicate have distinct source identities. *)
+Local Definition duplicateDecl := traversalDecl "a"%string 37 unboundReturn.
+
+Example u32_body_cut_before_duplicate_rhs :
+  traversalLower traversalEmpty 0 [] [u32BodyPrefix; duplicateDecl] (TraverseNumber 0) =
+    TraverseFailure (TraverseDuplicate "a"%string) /\
+  u32DeclarationRows 0 [u32BodyPrefix; duplicateDecl] =
+    [inr (0%nat, 2%nat); inl (1%nat, [LeftOperand]); inl (1%nat, []); inr (1%nat, 37%nat)].
 Proof. split; reflexivity. Qed.
