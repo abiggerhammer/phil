@@ -58,6 +58,8 @@ proof/Phil/Surface/ClosedU32RefusalPrefix.v
 proof/Phil/Surface/ClosedU32ReachedEvents.v
 proof/Phil/Surface/ClosedU32ReadDependencies.v
 proof/Phil/Surface/ClosedU32ObservationFrontier.v
+proof/Phil/Surface/ClosedU32BodyObservationCut.v
+proof/Phil/Surface/ClosedU32BodyObservationIdentity.v
 proof/Phil/Surface/ClosedU32ReachableRefusal.v
 proof/Phil/Surface/ClosedU32RefusalFocus.v
 proof/Phil/Surface/ClosedU32RefusalReplacement.v
@@ -66,6 +68,10 @@ proof/Phil/Surface/ClosedU32RepairEvents.v
 proof/Phil/Surface/ClosedU32SkippedEdit.v
 proof/Phil/Surface/ClosedU32RefusalContext.v
 proof/Phil/Surface/ClosedU32DuplicateBinder.v
+proof/Phil/Surface/ClosedU32RefusalInventory.v
+proof/Phil/Surface/ClosedU32RefusalBoundaryTransport.v
+proof/Phil/Surface/ClosedU32BodySkippedEdit.v
+proof/Phil/Surface/ClosedU32DuplicateRefusalTrace.v
 proof/Phil/Surface/ClosedU32DuplicateRepair.v
 proof/Phil/Surface/ClosedU32Distributivity.v
 proof/Phil/Surface/ClosedU32SubtractionReassociation.v
@@ -76,7 +82,9 @@ proof/Phil/Surface/ClosedU32ReplacementValue.v
 proof/Phil/Surface/ClosedU32AliasTrace.v
 proof/Phil/Surface/ClosedU32ReadValues.v
 proof/Phil/Surface/ClosedU32SiteTransport.v
+proof/Phil/Surface/ClosedU32MultiplicationReassociation.v
 proof/Phil/Surface/ClosedU32RefusedOperands.v
 proof/Phil/Surface/ClosedU32OperandSlice.v
 proof/Phil/Surface/ClosedU32CompletedSubtree.v
 proof/Phil/Surface/ClosedU32RefusalSlice.v
+proof/Phil/Surface/ClosedU32CommonOffset.v
