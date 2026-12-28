@@ -117,6 +117,9 @@ main = do
     , test "closed U32 rejects reordered, repeated and omitted evidence commitments before accepting ordered operands" closedCommitmentInventory
     , test "closed U32 orders definitions and first refusals across double-digit source and SSA identities" closedDoubleDigitOrder
     , test "closed U32 adds independently checked high-bit products only after a legal one-step reduction" closedHighBitProductSum
+    , test "closed U32 admits a maximal square plus its exact complement but not a repaired overflowing successor square" closedSquareComplement
+    , test "closed U32 preserves the first checked refusal across enclosing operator and skipped-sibling replacement" closedRefusalContextReplacement
+    , test "closed U32 literal operands remain distinct from equal-valued bound operands" closedLiteralOperandIdentity
     , test "closed U32 multiplication admits the exact last quotient and refuses the next before repair" closedProductQuotientBoundary
     , test "closed U32 rejects equal-result arithmetic operator substitution in all evidence layers" closedEqualResultOperatorReplay
     , test "closed U32 admits exact additive complements and refuses one-step repaired range failures" closedAdditiveThresholds
@@ -4974,4 +4977,252 @@ closedHighBitProductSum = all check supportedCompilerTargets
                   && verifyN1BRaw target file alternate
                        (N1BRaw tag graph llvm bytes [otherSrc,g,m,t]) == shapeRefusal
               _ -> False
+        _ -> False
+
+
+-- 65535^2 leaves precisely 2*65535 below U32 max. The two
+-- independently ordered equal-valued roots supply both the product and
+-- its complement. Rewriting the expression as (a+1)*(b+1)-1
+-- is not a legal checked evaluation: the successor square overflows.
+-- Raising just one root instead leaves the product in range but makes
+-- the final addition overflow; raising both reaches the product first.
+closedSquareComplement :: Bool
+closedSquareComplement = all check supportedCompilerTargets
+  where
+    file = "closed-square-complement.phil"
+    fixture a b term = arithSource
+      ("let a=" <> Text.justifyRight 10 '0' a <> "; let b="
+        <> Text.justifyRight 10 '0' b <> "; return " <> term <> ";")
+    ordered swapped = if swapped then ("%n1b1","%n1b0") else ("%n1b0","%n1b1")
+    source productSwap sumSwap = fixture "65535" "65535"
+      ((if productSwap then "(b*a)" else "(a*b)")
+        <> "+" <> (if sumSwap then "(b+a)" else "(a+b)"))
+    -- Keep both ordered operands explicit even when the scalar value and
+    -- ordinary Systems program are identical.
+    rows productSwap sumSwap =
+      let (pl,pr) = ordered productSwap
+          (sl,sr) = ordered sumSwap
+      in [ "define i32 @main() {","entry:"
+         , "  %n1b0 = add i32 0, 65535","  %n1b1 = add i32 0, 65535"
+         , "  %n1b2 = mul i32 " <> pl <> ", " <> pr
+         , "  %n1b3 = add i32 " <> sl <> ", " <> sr
+         , "  %n1b4 = add i32 %n1b2, %n1b3","  ret i32 %n1b4","}" ]
+    extent i j start end = UIntExtent i j start end start end
+    refusal site whole operator op lhs rhs result = RunnableClosedUIntError
+      (ClosedUIntOperation site whole operator op lhs rhs result
+        (ClosedUIntResultOutOfRange 32 result))
+    outer = refusal "s2:r" (extent 16 27 73 84) (extent 21 22 78 79)
+      ClosedUIntAdd 4294901760 131071 4295032831
+    negative =
+      [ (fixture "65536" "65535" "(a*b)+(a+b)", outer)
+      , (fixture "65535" "65536" "(b*a)+(b+a)", outer)
+      , (fixture "65536" "65536" "(a*b)+(a+b)",
+          refusal "s2:rLG" (extent 17 20 74 77) (extent 18 19 75 76)
+            ClosedUIntMultiply 65536 65536 4294967296)
+      , (fixture "65535" "65535" "(a+1)*(b+1)-1",
+          refusal "s2:rL" (extent 16 27 73 84) (extent 21 22 78 79)
+            ClosedUIntMultiply 65536 65536 4294967296) ]
+    projectionRefusal = Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+    shapeRefusal = Left (RunnableClosedUIntError
+      (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+    check target =
+      let original = source False False
+      in case (compileRunnableForTarget target file original,compileN1BForTarget target file original) of
+        (Right one,Right oneSSA) ->
+          let artifact = runnableSystemsArtifact one
+              rejects (bad,err) =
+                compileRunnableForTarget target file bad == Left err
+                  && verifyRunnableSourceProjection file bad artifact == Left err
+                  && compileN1BForTarget target file bad == Left err
+                  && verifyN1BRaw target file bad (n1bRaw oneSSA) == Left err
+              accepts (productSwap,sumSwap) =
+                let other = source productSwap sumSwap
+                in case (compileRunnableForTarget target file other,compileN1BForTarget target file other) of
+                  (Right two,Right twoSSA) ->
+                    let alternative = runnableSystemsArtifact two
+                        cross = productSwap || sumSwap
+                    in arithResult 4294967295 two
+                      && systemsArtifactProgram artifact == systemsArtifactProgram alternative
+                      && verifyRunnableSourceProjection file other alternative == Right ()
+                      && drop 2 (Text.lines (n1bLLVMText twoSSA)) == rows productSwap sumSwap
+                      && verifyN1BRaw target file other (n1bRaw twoSSA) == Right twoSSA
+                      && (not cross || (verifyRunnableSourceProjection file original alternative == projectionRefusal
+                            && case (n1bRaw oneSSA,n1bRaw twoSSA) of
+                              (N1BRaw tag graph _ _ [src,_,_,_],
+                               N1BRaw otherTag otherGraph llvm bytes [otherSrc,g,m,t]) ->
+                                tag == otherTag && src /= otherSrc && graph /= otherGraph
+                                  && verifyN1BRaw target file original
+                                       (N1BRaw tag otherGraph llvm bytes [src,g,m,t]) == shapeRefusal
+                              _ -> False))
+                  _ -> False
+          in all accepts [(p,q) | p <- [False,True], q <- [False,True]] && all rejects negative
+        _ -> False
+
+
+-- Replacing an enclosing operator or an unreached right sibling cannot
+-- change the exact first checked failure in a common left subtree. After
+-- repairing that left subtree, evaluation must reach the right failure at
+-- its own site, even when multiplication would return zero. Positive
+-- controls retain both ordered equal-valued roots and all three operations.
+closedRefusalContextReplacement :: Bool
+closedRefusalContextReplacement = all check supportedCompilerTargets
+  where
+    file = "closed-refusal-context.phil"
+    fixture left sign right = arithSource
+      ("let a=4294967295; let b=4294967295; return (" <> left <> ")"
+        <> sign <> right <> ";")
+    operations = [("+","add"),("-","sub"),("*","mul")]
+    extent i j start end = UIntExtent i j start end start end
+    operationRefusal site whole operator op lhs rhs result = RunnableClosedUIntError
+      (ClosedUIntOperation site whole operator op lhs rhs result
+        (ClosedUIntResultOutOfRange 32 result))
+    leftFailure = operationRefusal "s2:rLG" (extent 17 20 74 77) (extent 18 19 75 76)
+      ClosedUIntAdd 4294967295 1 4294967296
+    rightFailure = operationRefusal "s2:rRG" (extent 23 26 80 83) (extent 24 25 81 82)
+      ClosedUIntAdd 4294967295 1 4294967296
+    rightUnderflow = operationRefusal "s2:rRG" (extent 23 26 80 83) (extent 24 25 81 82)
+      ClosedUIntSubtract 0 4294967295 (-4294967295)
+    negatives =
+      [ (fixture left sign right, leftFailure)
+      | (sign,_) <- operations, left <- ["a+1","b+1"]
+      , right <- ["(b+1)","missing","4294967296"] ]
+      ++ [ (fixture left sign right, expected)
+         | (sign,_) <- operations, left <- ["a-b","b-a"]
+         , (right,expected) <- [("(b+1)",rightFailure),("(0-b)",rightUnderflow)] ]
+    rows swapped mnemonic =
+      let (l,r) = if swapped then ("%n1b1","%n1b0") else ("%n1b0","%n1b1")
+      in [ "define i32 @main() {","entry:"
+         , "  %n1b0 = add i32 0, 4294967295"
+         , "  %n1b1 = add i32 0, 4294967295"
+         , "  %n1b2 = sub i32 " <> l <> ", " <> r
+         , "  %n1b3 = sub i32 " <> r <> ", " <> l
+         , "  %n1b4 = " <> mnemonic <> " i32 %n1b2, %n1b3"
+         , "  ret i32 %n1b4","}" ]
+    positive swapped sign = if swapped
+      then fixture "b-a" sign "(a-b)" else fixture "a-b" sign "(b-a)"
+    projectionRefusal = Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+    shapeRefusal = Left (RunnableClosedUIntError
+      (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+    check target =
+      let original = positive False "*"
+      in case (compileRunnableForTarget target file original,compileN1BForTarget target file original) of
+        (Right one,Right oneSSA) ->
+          let artifact = runnableSystemsArtifact one
+              rejects (source,expected) =
+                compileRunnableForTarget target file source == Left expected
+                  && verifyRunnableSourceProjection file source artifact == Left expected
+                  && compileN1BForTarget target file source == Left expected
+                  && verifyN1BRaw target file source (n1bRaw oneSSA) == Left expected
+              accepts swapped (sign,mnemonic) =
+                let source = positive swapped sign
+                in case (compileRunnableForTarget target file source,compileN1BForTarget target file source) of
+                  (Right other,Right otherSSA) ->
+                    let alternative = runnableSystemsArtifact other
+                    in arithResult 0 other
+                      && systemsArtifactProgram artifact == systemsArtifactProgram alternative
+                      && verifyRunnableSourceProjection file source alternative == Right ()
+                      && drop 2 (Text.lines (n1bLLVMText otherSSA)) == rows swapped mnemonic
+                      && verifyN1BRaw target file source (n1bRaw otherSSA) == Right otherSSA
+                      && (source == original || (verifyRunnableSourceProjection file original alternative == projectionRefusal
+                            && case (n1bRaw oneSSA,n1bRaw otherSSA) of
+                              (N1BRaw tag graph _ _ [src,_,_,_],
+                               N1BRaw otherTag otherGraph llvm bytes [otherSrc,g,m,t]) ->
+                                tag == otherTag && src /= otherSrc && graph /= otherGraph
+                                  && verifyN1BRaw target file original
+                                       (N1BRaw tag otherGraph llvm bytes [src,g,m,t]) == shapeRefusal
+                              _ -> False))
+                  _ -> False
+          in all rejects negatives
+            && and [accepts swapped op | swapped <- [False,True], op <- operations]
+        _ -> False
+
+
+-- Unlike an immediate lexical read, each literal operand creates a fresh
+-- SSA value even when an existing binding has its exact full-width value.
+-- Moving the literals across the two subtractions changes the ordered
+-- evidence, not the folded result. A one-step decrease in either binder
+-- must still be refused at the first reached subtraction with a low lhs.
+closedLiteralOperandIdentity :: Bool
+closedLiteralOperandIdentity = all check supportedCompilerTargets
+  where
+    file = "closed-literal-operand-identity.phil"
+    fixture a b reversedLeft reversedRight = arithSource
+      ("let a=" <> a <> "; let b=" <> b <> "; return ("
+        <> (if reversedLeft then "4294967295-a" else "a-4294967295")
+        <> ")+(" <> (if reversedRight then "4294967295-b" else "b-4294967295") <> ");")
+    high = "4294967295"
+    low = "4294967294"
+    source = fixture high high
+    extent i j start end = UIntExtent i j start end start end
+    underflow site whole operator = RunnableClosedUIntError
+      (ClosedUIntOperation site whole operator ClosedUIntSubtract 4294967294 4294967295 (-1)
+        (ClosedUIntResultOutOfRange 32 (-1)))
+    leftFailure = underflow "s2:rLG" (extent 17 20 74 86) (extent 18 19 75 76)
+    rightFailure = underflow "s2:rRG" (extent 23 26 89 101) (extent 24 25 90 91)
+    negatives =
+      [ (fixture low high False False, leftFailure)
+      , (fixture low low False True, leftFailure)
+      , (fixture low low False False, leftFailure)
+      , (fixture high low True False, rightFailure)
+      , (fixture low low True False, rightFailure) ]
+    rows a b reversedLeft reversedRight =
+      [ "define i32 @main() {", "entry:"
+      , "  %n1b0 = add i32 0, " <> a
+      , "  %n1b1 = add i32 0, " <> b
+      , "  %n1b2 = add i32 0, 4294967295"
+      , "  %n1b3 = sub i32 " <> (if reversedLeft then "%n1b2, %n1b0" else "%n1b0, %n1b2")
+      , "  %n1b4 = add i32 0, 4294967295"
+      , "  %n1b5 = sub i32 " <> (if reversedRight then "%n1b4, %n1b1" else "%n1b1, %n1b4")
+      , "  %n1b6 = add i32 %n1b3, %n1b5"
+      , "  ret i32 %n1b6", "}" ]
+    projectionRefusal = Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+    shapeRefusal = Left (RunnableClosedUIntError
+      (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+    check target =
+      let original = source False False
+      in case (compileRunnableForTarget target file original,compileN1BForTarget target file original) of
+        (Right one,Right oneSSA) ->
+          let artifact = runnableSystemsArtifact one
+              rejects (bad,expected) =
+                compileRunnableForTarget target file bad == Left expected
+                  && verifyRunnableSourceProjection file bad artifact == Left expected
+                  && compileN1BForTarget target file bad == Left expected
+                  && verifyN1BRaw target file bad (n1bRaw oneSSA) == Left expected
+              accepts l r =
+                let other = source l r
+                in case (compileRunnableForTarget target file other,compileN1BForTarget target file other) of
+                  (Right two,Right twoSSA) ->
+                    let alternative = runnableSystemsArtifact two
+                    in arithResult 0 two
+                      && systemsArtifactProgram artifact == systemsArtifactProgram alternative
+                      && verifyRunnableSourceProjection file other alternative == Right ()
+                      && drop 2 (Text.lines (n1bLLVMText twoSSA)) == rows high high l r
+                      && verifyN1BRaw target file other (n1bRaw twoSSA) == Right twoSSA
+                      && (not (l || r) ||
+                            (verifyRunnableSourceProjection file original alternative == projectionRefusal
+                            && verifyRunnableSourceProjection file other artifact == projectionRefusal
+                            && case (n1bRaw oneSSA,n1bRaw twoSSA) of
+                              (N1BRaw tag graph llvm text [src,g,m,t],
+                               N1BRaw otherTag otherGraph otherLLVM otherText [otherSrc,otherG,otherM,otherT]) ->
+                                tag == otherTag && src /= otherSrc && graph /= otherGraph
+                                  && verifyN1BRaw target file original
+                                    (N1BRaw tag otherGraph otherLLVM otherText [src,otherG,otherM,otherT]) == shapeRefusal
+                                  && verifyN1BRaw target file other
+                                    (N1BRaw otherTag graph llvm text [otherSrc,g,m,t]) == shapeRefusal
+                              _ -> False))
+                  _ -> False
+              repaired a b l r expected =
+                let other = fixture a b l r
+                in case (compileRunnableForTarget target file other,compileN1BForTarget target file other) of
+                  (Right two,Right twoSSA) ->
+                    arithResult expected two
+                      && verifyRunnableSourceProjection file other (runnableSystemsArtifact two) == Right ()
+                      && drop 2 (Text.lines (n1bLLVMText twoSSA)) == rows a b l r
+                      && verifyN1BRaw target file other (n1bRaw twoSSA) == Right twoSSA
+                  _ -> False
+          in and [accepts l r | l <- [False,True], r <- [False,True]]
+            && repaired low low True True 2
+            && repaired low high True False 1
+            && repaired high low False True 1
+            && all rejects negatives
         _ -> False
