@@ -121,6 +121,7 @@ main = do
     , test "closed U32 admits a maximal square plus its exact complement but not a repaired overflowing successor square" closedSquareComplement
     , test "closed U32 preserves the first checked refusal across enclosing operator and skipped-sibling replacement" closedRefusalContextReplacement
     , test "closed U32 literal operands remain distinct from equal-valued bound operands" closedLiteralOperandIdentity
+    , test "closed U32 unparenthesized mixed chains check precedence before left association" closedUnparenthesizedMixedChain
     , test "closed U32 multiplication admits the exact last quotient and refuses the next before repair" closedProductQuotientBoundary
     , test "closed U32 rejects equal-result arithmetic operator substitution in all evidence layers" closedEqualResultOperatorReplay
     , test "closed U32 admits exact additive complements and refuses one-step repaired range failures" closedAdditiveThresholds
@@ -5325,3 +5326,108 @@ closedThreeBindingGroupingMatrix = all check supportedCompilerTargets
                        (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
               _ -> False
         _ -> True
+
+
+-- A four-root, unparenthesized chain combines multiplicative precedence
+-- and additive left association. The product, first additive operation,
+-- and final operation have three distinct refusal sites. In particular,
+-- an eventual subtraction does not rescue an overflowing prefix sum.
+-- Explicitly grouping the intended parse preserves the SSA but not the
+-- exact source graph, even with four equal-valued independent binders.
+closedUnparenthesizedMixedChain :: Bool
+closedUnparenthesizedMixedChain = all check supportedCompilerTargets
+  where
+    file = "closed-unparenthesized-mixed-chain.phil"
+    high = 4294967295 :: Integer
+    decimal = Text.pack . show
+    pad = Text.justifyRight 10 '0' . decimal
+    operands =
+      [ (high,65535,65537,high), (high-1,65535,65537,0)
+      , (high,65536,65536,0), (high,65535,65535,high)
+      , (high,1,1,1), (0,high,1,high), (1,1,1,1)
+      , (0,0,0,0), (high,0,0,high), (0,65535,65537,high)
+      , (high,high,high,high), (65535,65535,65535,65535) ]
+    variants =
+      [ ("-","sub",ClosedUIntSubtract,(-),"+","add",ClosedUIntAdd,(+))
+      , ("+","add",ClosedUIntAdd,(+),"-","sub",ClosedUIntSubtract,(-)) ]
+    inRange value = value >= 0 && value <= high
+    extent i j start end = UIntExtent i j start end start end
+    fixture a b c d first second grouped = arithSource
+      ("let a=" <> pad a <> "; let b=" <> pad b
+        <> "; let c=" <> pad c <> "; let d=" <> pad d <> "; return "
+        <> (if grouped then "(a" <> first <> "(b*c))" <> second <> "d"
+            else "a" <> first <> "b*c" <> second <> "d") <> ";")
+    refusal site whole operator op lhs rhs result = RunnableClosedUIntError
+      (ClosedUIntOperation site whole operator op lhs rhs result
+        (ClosedUIntResultOutOfRange 32 result))
+    carrier = arithSource "return 0+0;"
+    projectionRefusal = Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+    shapeRefusal = Left (RunnableClosedUIntError
+      (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+    check target = case (compileRunnableForTarget target file carrier,
+                         compileN1BForTarget target file carrier) of
+      (Right runnable,Right ssa) ->
+        and [exercise target runnable ssa a b c d variant
+            | (a,b,c,d) <- operands, variant <- variants]
+      _ -> False
+    exercise target runnable ssa a b c d (first,firstTag,firstOp,firstEval,
+                                         second,secondTag,secondOp,secondEval) =
+      let source = fixture a b c d first second False
+          grouped = fixture a b c d first second True
+          productValue = b*c
+          prefixValue = firstEval a productValue
+          result = secondEval prefixValue d
+          wanted
+            | not (inRange productValue) = Left
+                (refusal "s4:rLR" (extent 28 31 111 114) (extent 29 30 112 113)
+                  ClosedUIntMultiply b c productValue)
+            | not (inRange prefixValue) = Left
+                (refusal "s4:rL" (extent 26 31 109 114) (extent 27 28 110 111)
+                  firstOp a productValue prefixValue)
+            | not (inRange result) = Left
+                (refusal "s4:r" (extent 26 33 109 116) (extent 31 32 114 115)
+                  secondOp prefixValue d result)
+            | otherwise = Right result
+          ssaRows =
+            [ "define i32 @main() {","entry:"
+            , "  %n1b0 = add i32 0, " <> decimal a
+            , "  %n1b1 = add i32 0, " <> decimal b
+            , "  %n1b2 = add i32 0, " <> decimal c
+            , "  %n1b3 = add i32 0, " <> decimal d
+            , "  %n1b4 = mul i32 %n1b1, %n1b2"
+            , "  %n1b5 = " <> firstTag <> " i32 %n1b0, %n1b4"
+            , "  %n1b6 = " <> secondTag <> " i32 %n1b5, %n1b3"
+            , "  ret i32 %n1b6","}" ]
+      in case wanted of
+        Left err ->
+          compileRunnableForTarget target file source == Left err
+            && verifyRunnableSourceProjection file source (runnableSystemsArtifact runnable) == Left err
+            && compileN1BForTarget target file source == Left err
+            && verifyN1BRaw target file source (n1bRaw ssa) == Left err
+        Right value -> case (compileRunnableForTarget target file source,
+                            compileN1BForTarget target file source,
+                            compileRunnableForTarget target file grouped,
+                            compileN1BForTarget target file grouped) of
+          (Right one,Right oneSSA,Right two,Right twoSSA) ->
+            let original = runnableSystemsArtifact one
+                alternate = runnableSystemsArtifact two
+            in all (arithResult value) [one,two]
+              && systemsArtifactProgram original == systemsArtifactProgram alternate
+              && verifyRunnableSourceProjection file source original == Right ()
+              && verifyRunnableSourceProjection file grouped alternate == Right ()
+              && verifyRunnableSourceProjection file source alternate == projectionRefusal
+              && verifyRunnableSourceProjection file grouped original == projectionRefusal
+              && all ((== ssaRows) . drop 2 . Text.lines . n1bLLVMText) [oneSSA,twoSSA]
+              && verifyN1BRaw target file source (n1bRaw oneSSA) == Right oneSSA
+              && verifyN1BRaw target file grouped (n1bRaw twoSSA) == Right twoSSA
+              && case (n1bRaw oneSSA,n1bRaw twoSSA) of
+                (N1BRaw tag graph llvm bytes [src,g,m,t],
+                 N1BRaw otherTag otherGraph otherLLVM otherBytes [otherSrc,otherG,otherM,otherT]) ->
+                  tag == otherTag && src /= otherSrc && graph /= otherGraph && g /= otherG
+                    && llvm == otherLLVM && bytes == otherBytes && [m,t] == [otherM,otherT]
+                    && verifyN1BRaw target file source
+                         (N1BRaw tag otherGraph llvm bytes [src,otherG,m,t]) == shapeRefusal
+                    && verifyN1BRaw target file grouped
+                         (N1BRaw otherTag graph otherLLVM otherBytes [otherSrc,g,otherM,otherT]) == shapeRefusal
+                _ -> False
+          _ -> False
