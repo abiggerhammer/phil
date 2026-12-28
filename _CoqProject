@@ -71,6 +71,7 @@ proof/Phil/Surface/ClosedU32DuplicateBinder.v
 proof/Phil/Surface/ClosedU32RefusalInventory.v
 proof/Phil/Surface/ClosedU32RefusalBoundaryTransport.v
 proof/Phil/Surface/ClosedU32BodySkippedEdit.v
+proof/Phil/Surface/ClosedU32DuplicateRefusalTrace.v
 proof/Phil/Surface/ClosedU32DuplicateRepair.v
 proof/Phil/Surface/ClosedU32Distributivity.v
 proof/Phil/Surface/ClosedU32SubtractionReassociation.v
