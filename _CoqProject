@@ -58,6 +58,7 @@ proof/Phil/Surface/ClosedU32RefusalPrefix.v
 proof/Phil/Surface/ClosedU32ReachedEvents.v
 proof/Phil/Surface/ClosedU32ReadDependencies.v
 proof/Phil/Surface/ClosedU32ObservationFrontier.v
+proof/Phil/Surface/ClosedU32BodyObservationCut.v
 proof/Phil/Surface/ClosedU32ReachableRefusal.v
 proof/Phil/Surface/ClosedU32RefusalFocus.v
 proof/Phil/Surface/ClosedU32RefusalReplacement.v
