@@ -107,6 +107,7 @@ main = do
     , test "closed U32 square expansion preserves each checked product and partial sum" closedSquareExpansionBoundary
     , test "closed U32 bilinear difference expansion cannot erase either checked factor" closedBilinearDifferenceExpansion
     , test "closed U32 crosses checked operators through a bound intermediate" closedBoundIntermediateMatrix
+    , test "closed U32 checks each two-operator grouping over three independent bindings" closedThreeBindingGroupingMatrix
     , test "closed U32 retains shared intermediate fan-out and checks both branches before reconvergence" closedSharedIntermediateFanout
     , test "closed U32 preserves independent checked declaration order even when only one result is returned" closedIndependentDeclarationOrder
     , test "closed U32 joins computed aliases at the maximum after checked cancellation" closedComputedAliasCancellation
@@ -5226,3 +5227,101 @@ closedLiteralOperandIdentity = all check supportedCompilerTargets
             && repaired high low False True 1
             && all rejects negatives
         _ -> False
+
+
+-- The bound-intermediate matrix checks two declarations over two roots.
+-- Here three independently declared roots feed a single return expression:
+-- both tree shapes must retain the exact reached operation and ordered SSA
+-- operands, including when all three roots have the same mathematical value.
+closedThreeBindingGroupingMatrix :: Bool
+closedThreeBindingGroupingMatrix = all check supportedCompilerTargets
+  where
+    file = "closed-three-binding-grouping-matrix.phil"
+    high = 4294967295 :: Integer
+    decimal = Text.pack . show
+    pad = Text.justifyRight 10 '0' . decimal
+    operands =
+      [ (0,0,0), (1,1,1), (2,2,2), (high,high,high)
+      , (0,65536,65536), (65536,65536,0), (0,0,1), (1,0,0)
+      , (high,1,1), (1,1,high), (65535,65537,1), (1,65535,65537)
+      , (2147483648,2147483648,1) ]
+    operators =
+      [ ("+","add",ClosedUIntAdd,(+)), ("-","sub",ClosedUIntSubtract,(-))
+      , ("*","mul",ClosedUIntMultiply,(*)) ]
+    inRange value = value >= 0 && value <= high
+    extent i j start end = UIntExtent i j start end start end
+    prefix a b c = "let a=" <> pad a <> "; let b=" <> pad b
+      <> "; let c=" <> pad c <> "; return "
+    fixture a b c l r groupedLeft = arithSource (prefix a b c
+      <> (if groupedLeft then "(a" <> l <> "b)" <> r <> "c"
+          else "a" <> l <> "(b" <> r <> "c)") <> ";")
+    refusal site whole operator op lhs rhs result = RunnableClosedUIntError
+      (ClosedUIntOperation site whole operator op lhs rhs result
+        (ClosedUIntResultOutOfRange 32 result))
+    outerExtent = extent 21 28 91 98
+    carrier = arithSource "return 0+0;"
+    check target =
+      case (compileRunnableForTarget target file carrier,compileN1BForTarget target file carrier) of
+        (Right runnable,Right ssa) ->
+          and [exercise target runnable ssa a b c first second groupedLeft
+              | (a,b,c) <- operands, first <- operators, second <- operators
+              , groupedLeft <- [False,True]]
+        _ -> False
+    exercise target runnable ssa a b c (l,lt,lo,lf) (r,rt,ro,rf) groupedLeft =
+      let source = fixture a b c l r groupedLeft
+          inner = if groupedLeft then lf a b else rf b c
+          result = if groupedLeft then rf inner c else lf a inner
+          wanted
+            | not (inRange inner) = Left (if groupedLeft
+                then refusal "s3:rLG" (extent 22 25 92 95) (extent 23 24 93 94) lo a b inner
+                else refusal "s3:rRG" (extent 24 27 94 97) (extent 25 26 95 96) ro b c inner)
+            | not (inRange result) = Left (if groupedLeft
+                then refusal "s3:r" outerExtent (extent 26 27 96 97) ro inner c result
+                else refusal "s3:r" outerExtent (extent 22 23 92 93) lo a inner result)
+            | otherwise = Right result
+          ssaRows =
+            [ "define i32 @main() {","entry:"
+            , "  %n1b0 = add i32 0, " <> decimal a
+            , "  %n1b1 = add i32 0, " <> decimal b
+            , "  %n1b2 = add i32 0, " <> decimal c ]
+            ++ (if groupedLeft
+                then ["  %n1b3 = " <> lt <> " i32 %n1b0, %n1b1"
+                     ,"  %n1b4 = " <> rt <> " i32 %n1b3, %n1b2"]
+                else ["  %n1b3 = " <> rt <> " i32 %n1b1, %n1b2"
+                     ,"  %n1b4 = " <> lt <> " i32 %n1b0, %n1b3"])
+            ++ ["  ret i32 %n1b4","}"]
+      in case wanted of
+        Left err ->
+          compileRunnableForTarget target file source == Left err
+            && verifyRunnableSourceProjection file source (runnableSystemsArtifact runnable) == Left err
+            && compileN1BForTarget target file source == Left err
+            && verifyN1BRaw target file source (n1bRaw ssa) == Left err
+        Right value -> case (compileRunnableForTarget target file source,
+                            compileN1BForTarget target file source) of
+          (Right checked,Right checkedSSA) ->
+            arithResult value checked
+              && verifyRunnableSourceProjection file source (runnableSystemsArtifact checked) == Right ()
+              && drop 2 (Text.lines (n1bLLVMText checkedSSA)) == ssaRows
+              && verifyN1BRaw target file source (n1bRaw checkedSSA) == Right checkedSSA
+              && (a /= b || b /= c || crossReplay target source checked checkedSSA
+                    (fixture a b c l r (not groupedLeft)) value)
+          _ -> False
+    crossReplay target source checked checkedSSA alternative value =
+      case (compileRunnableForTarget target file alternative,
+            compileN1BForTarget target file alternative) of
+        (Right other,Right otherSSA) | arithResult value other ->
+          let one = runnableSystemsArtifact checked
+              two = runnableSystemsArtifact other
+          in systemsArtifactProgram one == systemsArtifactProgram two
+            && verifyRunnableSourceProjection file source two ==
+                Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+            && case (n1bRaw checkedSSA,n1bRaw otherSSA) of
+              (N1BRaw tag graph _ _ [src,_,_,_],
+               N1BRaw otherTag otherGraph llvm bytes [otherSrc,g,m,t]) ->
+                tag == otherTag && src /= otherSrc && graph /= otherGraph
+                  && verifyN1BRaw target file source
+                       (N1BRaw tag otherGraph llvm bytes [src,g,m,t]) ==
+                     Left (RunnableClosedUIntError
+                       (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+              _ -> False
+        _ -> True
