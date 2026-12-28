@@ -69,6 +69,7 @@ proof/Phil/Surface/ClosedU32SkippedEdit.v
 proof/Phil/Surface/ClosedU32RefusalContext.v
 proof/Phil/Surface/ClosedU32DuplicateBinder.v
 proof/Phil/Surface/ClosedU32RefusalInventory.v
+proof/Phil/Surface/ClosedU32RefusalBoundaryTransport.v
 proof/Phil/Surface/ClosedU32DuplicateRepair.v
 proof/Phil/Surface/ClosedU32Distributivity.v
 proof/Phil/Surface/ClosedU32SubtractionReassociation.v
