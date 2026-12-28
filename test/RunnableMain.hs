@@ -119,6 +119,7 @@ main = do
     , test "closed U32 adds independently checked high-bit products only after a legal one-step reduction" closedHighBitProductSum
     , test "closed U32 admits a maximal square plus its exact complement but not a repaired overflowing successor square" closedSquareComplement
     , test "closed U32 preserves the first checked refusal across enclosing operator and skipped-sibling replacement" closedRefusalContextReplacement
+    , test "closed U32 literal operands remain distinct from equal-valued bound operands" closedLiteralOperandIdentity
     , test "closed U32 multiplication admits the exact last quotient and refuses the next before repair" closedProductQuotientBoundary
     , test "closed U32 rejects equal-result arithmetic operator substitution in all evidence layers" closedEqualResultOperatorReplay
     , test "closed U32 admits exact additive complements and refuses one-step repaired range failures" closedAdditiveThresholds
@@ -5133,4 +5134,95 @@ closedRefusalContextReplacement = all check supportedCompilerTargets
                   _ -> False
           in all rejects negatives
             && and [accepts swapped op | swapped <- [False,True], op <- operations]
+        _ -> False
+
+
+-- Unlike an immediate lexical read, each literal operand creates a fresh
+-- SSA value even when an existing binding has its exact full-width value.
+-- Moving the literals across the two subtractions changes the ordered
+-- evidence, not the folded result. A one-step decrease in either binder
+-- must still be refused at the first reached subtraction with a low lhs.
+closedLiteralOperandIdentity :: Bool
+closedLiteralOperandIdentity = all check supportedCompilerTargets
+  where
+    file = "closed-literal-operand-identity.phil"
+    fixture a b reversedLeft reversedRight = arithSource
+      ("let a=" <> a <> "; let b=" <> b <> "; return ("
+        <> (if reversedLeft then "4294967295-a" else "a-4294967295")
+        <> ")+(" <> (if reversedRight then "4294967295-b" else "b-4294967295") <> ");")
+    high = "4294967295"
+    low = "4294967294"
+    source = fixture high high
+    extent i j start end = UIntExtent i j start end start end
+    underflow site whole operator = RunnableClosedUIntError
+      (ClosedUIntOperation site whole operator ClosedUIntSubtract 4294967294 4294967295 (-1)
+        (ClosedUIntResultOutOfRange 32 (-1)))
+    leftFailure = underflow "s2:rLG" (extent 17 20 74 86) (extent 18 19 75 76)
+    rightFailure = underflow "s2:rRG" (extent 23 26 89 101) (extent 24 25 90 91)
+    negatives =
+      [ (fixture low high False False, leftFailure)
+      , (fixture low low False True, leftFailure)
+      , (fixture low low False False, leftFailure)
+      , (fixture high low True False, rightFailure)
+      , (fixture low low True False, rightFailure) ]
+    rows a b reversedLeft reversedRight =
+      [ "define i32 @main() {", "entry:"
+      , "  %n1b0 = add i32 0, " <> a
+      , "  %n1b1 = add i32 0, " <> b
+      , "  %n1b2 = add i32 0, 4294967295"
+      , "  %n1b3 = sub i32 " <> (if reversedLeft then "%n1b2, %n1b0" else "%n1b0, %n1b2")
+      , "  %n1b4 = add i32 0, 4294967295"
+      , "  %n1b5 = sub i32 " <> (if reversedRight then "%n1b4, %n1b1" else "%n1b1, %n1b4")
+      , "  %n1b6 = add i32 %n1b3, %n1b5"
+      , "  ret i32 %n1b6", "}" ]
+    projectionRefusal = Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+    shapeRefusal = Left (RunnableClosedUIntError
+      (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+    check target =
+      let original = source False False
+      in case (compileRunnableForTarget target file original,compileN1BForTarget target file original) of
+        (Right one,Right oneSSA) ->
+          let artifact = runnableSystemsArtifact one
+              rejects (bad,expected) =
+                compileRunnableForTarget target file bad == Left expected
+                  && verifyRunnableSourceProjection file bad artifact == Left expected
+                  && compileN1BForTarget target file bad == Left expected
+                  && verifyN1BRaw target file bad (n1bRaw oneSSA) == Left expected
+              accepts l r =
+                let other = source l r
+                in case (compileRunnableForTarget target file other,compileN1BForTarget target file other) of
+                  (Right two,Right twoSSA) ->
+                    let alternative = runnableSystemsArtifact two
+                    in arithResult 0 two
+                      && systemsArtifactProgram artifact == systemsArtifactProgram alternative
+                      && verifyRunnableSourceProjection file other alternative == Right ()
+                      && drop 2 (Text.lines (n1bLLVMText twoSSA)) == rows high high l r
+                      && verifyN1BRaw target file other (n1bRaw twoSSA) == Right twoSSA
+                      && (not (l || r) ||
+                            (verifyRunnableSourceProjection file original alternative == projectionRefusal
+                            && verifyRunnableSourceProjection file other artifact == projectionRefusal
+                            && case (n1bRaw oneSSA,n1bRaw twoSSA) of
+                              (N1BRaw tag graph llvm text [src,g,m,t],
+                               N1BRaw otherTag otherGraph otherLLVM otherText [otherSrc,otherG,otherM,otherT]) ->
+                                tag == otherTag && src /= otherSrc && graph /= otherGraph
+                                  && verifyN1BRaw target file original
+                                    (N1BRaw tag otherGraph otherLLVM otherText [src,otherG,otherM,otherT]) == shapeRefusal
+                                  && verifyN1BRaw target file other
+                                    (N1BRaw otherTag graph llvm text [otherSrc,g,m,t]) == shapeRefusal
+                              _ -> False))
+                  _ -> False
+              repaired a b l r expected =
+                let other = fixture a b l r
+                in case (compileRunnableForTarget target file other,compileN1BForTarget target file other) of
+                  (Right two,Right twoSSA) ->
+                    arithResult expected two
+                      && verifyRunnableSourceProjection file other (runnableSystemsArtifact two) == Right ()
+                      && drop 2 (Text.lines (n1bLLVMText twoSSA)) == rows a b l r
+                      && verifyN1BRaw target file other (n1bRaw twoSSA) == Right twoSSA
+                  _ -> False
+          in and [accepts l r | l <- [False,True], r <- [False,True]]
+            && repaired low low True True 2
+            && repaired low high True False 1
+            && repaired high low False True 1
+            && all rejects negatives
         _ -> False
