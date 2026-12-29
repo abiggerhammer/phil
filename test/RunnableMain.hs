@@ -146,6 +146,7 @@ main = do
     , test "closed U32 verifier requires all five exact completion claims" closedCompletionDivergence
     , test "closed U32 rejects invented, substituted and replayed projection evidence" closedAdversarialEvidence
     , test "closed U32 Unicode binder and trailing trivia retain byte coordinates" closedUTF8Binder
+    , test "closed U32 source names cannot capture generated SSA registers" closedSSANamespaceSeparation
     , test "legacy scalar lexical adjacency still uses v3" closedLegacyAdjacency
     ]
   if and results then pure () else exitFailure
@@ -5431,3 +5432,96 @@ closedUnparenthesizedMixedChain = all check supportedCompilerTargets
                          (N1BRaw otherTag graph otherLLVM otherBytes [otherSrc,g,otherM,otherT]) == shapeRefusal
                 _ -> False
           _ -> False
+
+
+-- Source identifiers resembling generated registers still resolve only in
+-- the lexical environment. The two maximum-valued roots are named in the
+-- reverse order of their allocated registers; aliases named after the
+-- *future* subtraction and product registers must not capture those nodes.
+closedSSANamespaceSeparation :: Bool
+closedSSANamespaceSeparation = all check supportedCompilerTargets
+  where
+    file = "closed-ssa-namespace.phil"
+    prefix = "let n1b1=4294967295; let n1b0=4294967295; let n1b3=n1b1; let n1b2=n1b0; return "
+    fixture expression = arithSource (prefix <> expression <> ";")
+    first = fixture "(n1b3-n1b2)*n1b1"
+    second = fixture "(n1b2-n1b3)*n1b1"
+    productRefusal = ClosedUIntOperation "s4:rLG"
+      (UIntExtent 27 30 110 119 110 119) (UIntExtent 28 29 114 115 114 115)
+      ClosedUIntMultiply 4294967295 4294967295 18446744065119617025
+      (ClosedUIntResultOutOfRange 32 18446744065119617025)
+    negative =
+      [ (arithSource "let n1b1=4294967295; return n1b0+0;",
+          ClosedUIntUnbound "s1:rL" "n1b0")
+      , (arithSource "let n1b1=4294967295; let n1b0=4294967295; let p=n1b1-n1b0; return n1b2+0;",
+          ClosedUIntUnbound "s3:rL" "n1b2")
+      , (arithSource "let n1b1=1+2; let n1b0=1; let n1b3=n1b3; return n1b0+0;",
+          ClosedUIntUnbound "s2:r" "n1b3")
+      , (fixture "(n1b3*n1b2)*n1b1",productRefusal) ]
+    rows lhs rhs =
+      [ "define i32 @main() {","entry:"
+      , "  %n1b0 = add i32 0, 4294967295"
+      , "  %n1b1 = add i32 0, 4294967295"
+      , "  %n1b2 = sub i32 " <> lhs <> ", " <> rhs
+      , "  %n1b3 = mul i32 %n1b2, %n1b0"
+      , "  ret i32 %n1b3","}" ]
+    -- Pin the public projection trace instead of exposing the opaque N1B
+    -- graph constructors merely for a test. Exact SSA rows and reciprocal
+    -- verified raw graph rejection independently cover register order.
+    lexicalRows swapped artifact =
+      let use index site extent name binder rhs root =
+            testRow index ("N",[site,extent,name,binder,rhs,root,"32","4294967295"])
+          left name binder rhs root = use 10 "s4:rLGL" "27,28,110,114,110,114" name binder rhs root
+          right name binder rhs root = use 11 "s4:rLGR" "29,30,115,119,115,119" name binder rhs root
+          root1 = "source.value.n1b1"
+          root0 = "source.value.n1b0"
+          expected =
+            [ use 6 "s2:r" "18,19,81,85,81,85" "n1b1" "b0:6" "s0:r" root1
+            , testRow 7 ("L",["2","15,20,72,87,72,87","b2:16","16,17,76,80,76,80",
+                "n1b3","s2:r","alias",root1,"b0:6","32","4294967295"])
+            , use 8 "s3:r" "23,24,96,100,96,100" "n1b0" "b1:11" "s1:r" root0
+            , testRow 9 ("L",["3","20,25,87,102,87,102","b3:21","21,22,91,95,91,95",
+                "n1b2","s3:r","alias",root0,"b1:11","32","4294967295"])
+            , if swapped then left "n1b2" "b3:21" "s3:r" root0
+                         else left "n1b3" "b2:16" "s2:r" root1
+            , if swapped then right "n1b3" "b2:16" "s2:r" root1
+                         else right "n1b2" "b3:21" "s3:r" root0
+            , use 14 "s4:rR" "32,33,121,125,121,125" "n1b1" "b0:6" "s0:r" root1 ]
+      in all (`elem` stageTraceRelation (systemsArtifactStageContract artifact)) expected
+    projectionRefusal = Left (RunnableSourceProjectionError SourceProjectionClosedUIntMismatch)
+    ssaRefusal = Left (RunnableClosedUIntError
+      (ClosedUIntShape "closed U32 SSA evidence differs from exact original source"))
+    check target =
+      case (compileRunnableForTarget target file first,compileN1BForTarget target file first,
+            compileRunnableForTarget target file second,compileN1BForTarget target file second) of
+        (Right one,Right oneSSA,Right two,Right twoSSA) ->
+          let artifact = runnableSystemsArtifact one
+              alternate = runnableSystemsArtifact two
+              rejects (source,detail) =
+                let expected = RunnableClosedUIntError detail
+                in compileRunnableForTarget target file source == Left expected
+                  && verifyRunnableSourceProjection file source artifact == Left expected
+                  && compileN1BForTarget target file source == Left expected
+                  && verifyN1BRaw target file source (n1bRaw oneSSA) == Left expected
+          in all (arithResult 0) [one,two] && all rejects negative
+            && systemsArtifactProgram artifact == systemsArtifactProgram alternate
+            && verifyRunnableSourceProjection file first artifact == Right ()
+            && verifyRunnableSourceProjection file second alternate == Right ()
+            && verifyRunnableSourceProjection file first alternate == projectionRefusal
+            && verifyRunnableSourceProjection file second artifact == projectionRefusal
+            && verifyN1BRaw target file first (n1bRaw oneSSA) == Right oneSSA
+            && verifyN1BRaw target file second (n1bRaw twoSSA) == Right twoSSA
+            && drop 2 (Text.lines (n1bLLVMText oneSSA)) == rows "%n1b0" "%n1b1"
+            && drop 2 (Text.lines (n1bLLVMText twoSSA)) == rows "%n1b1" "%n1b0"
+            && case (n1bRaw oneSSA,n1bRaw twoSSA) of
+              (N1BRaw tag graph llvm bytes [src,g,m,t],
+               N1BRaw otherTag otherGraph otherLLVM otherBytes [otherSrc,otherG,otherM,otherT]) ->
+                tag == otherTag && src /= otherSrc
+                  && graph /= otherGraph
+                  && lexicalRows False artifact && lexicalRows True alternate
+                  && verifyN1BRaw target file first
+                       (N1BRaw tag otherGraph otherLLVM otherBytes [src,otherG,otherM,otherT]) == ssaRefusal
+                  && verifyN1BRaw target file second
+                       (N1BRaw otherTag graph llvm bytes [otherSrc,g,m,t]) == ssaRefusal
+              _ -> False
+        _ -> False
