@@ -90,3 +90,4 @@ proof/Phil/Surface/ClosedU32RefusalSlice.v
 proof/Phil/Surface/ClosedU32CommonOffset.v
 proof/Phil/Surface/ClosedU32MixedReassociation.v
 proof/Phil/Surface/ClosedU32MixedRefusalPrefix.v
+proof/Phil/Surface/ClosedU32ZeroFactorOrder.v
