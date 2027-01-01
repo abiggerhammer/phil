@@ -22,7 +22,7 @@ from mhb_atc_w3_ref_trial import Client
 from mhb_atc_w3_fanout_evidence import FanoutLedger
 from mhb_atc_w3_fanout_provenance import (
     REPO, RULESET_ID, PUBLISHER_ID, TARGET, TREE,
-    FanoutStop, check, sha, nonce_ref, run_id, json_doc,
+    check, sha, nonce_ref, run_id, json_doc,
     policy_check, current_policy, trusted_checkout,
     verify_target, policy_blob, make_binding, write_binding,
     read_binding, verify_original,

@@ -12,7 +12,7 @@ import json
 import re
 import sys
 
-from mhb_atc_immutable import contract, verified_publisher, verify_pr
+from mhb_atc_immutable import contract, verify_pr
 
 PREFIX = "refs/heads/hamster/admitted/"
 ADMITTED = re.compile(r"atc-([1-9][0-9]*)-([a-z][a-z0-9-]*)-([0-9a-f]{40})\Z")
